@@ -87,3 +87,40 @@ test('rejects stale startup paths and caches from another platform', async () =>
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('rejects a cached Node that no longer satisfies the installed harness engines', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'desktop-startup-cache-range-'))
+  const cachePath = path.join(root, 'startup.json')
+  const nodePath = path.join(root, 'runtime', 'bin', 'node')
+  const npxCliPath = path.join(root, 'runtime', 'npm', 'npx-cli.js')
+  const packageRoot = path.join(root, 'runtime', 'lib', 'node_modules', '@deepseek-ai', 'dsh')
+  const binDir = path.join(root, 'runtime', 'bin')
+  try {
+    await mkdir(path.dirname(nodePath), { recursive: true })
+    await mkdir(path.dirname(npxCliPath), { recursive: true })
+    await mkdir(path.join(packageRoot, 'lib'), { recursive: true })
+    await Promise.all([
+      writeFile(nodePath, ''),
+      writeFile(npxCliPath, ''),
+      writeFile(
+        path.join(packageRoot, 'package.json'),
+        JSON.stringify({
+          name: '@deepseek-ai/dsh',
+          version: '0.3.0-rc.4',
+          bin: { dsh: 'lib/bin.js' },
+          engines: { node: '^26.13.1' },
+        }),
+      ),
+      writeFile(path.join(packageRoot, 'lib', 'bin.js'), ''),
+    ])
+    await writeStartupCache(
+      cachePath,
+      { source: 'managed', version: '24.24.0', nodePath, npxCliPath },
+      { source: 'global', packageRoot, binDir },
+    )
+
+    assert.equal(await readStartupCache(cachePath), null)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

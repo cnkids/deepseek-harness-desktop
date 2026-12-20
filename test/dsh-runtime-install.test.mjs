@@ -166,3 +166,21 @@ test('rejects packages that are not dsh or have no usable bin entry', async () =
   )
   assert.equal(await inspectDshPackage(root), null)
 })
+
+test('rejects installing a harness version on a Node that misses its engines range', skipOnWindows, async () => {
+  const runtime = await createFakeRuntime()
+
+  await assert.rejects(
+    updateGlobalDsh({
+      nodeEnvironment: runtime.nodeEnvironment,
+      version: '1.2.3',
+      platform: 'linux',
+      env: runtime.env,
+      requiredRange: '^24.22.3 || >=26.13.1',
+    }),
+    /不满足 DeepSeek Harness 要求的 \^24\.22\.3/,
+  )
+
+  // 预检必须在调用 npm 之前失败。
+  await assert.rejects(readFile(runtime.logPath, 'utf8'), /ENOENT/)
+})

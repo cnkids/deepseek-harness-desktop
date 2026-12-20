@@ -9,6 +9,7 @@
 
 import semver from 'semver'
 import { isAllowedRegistryUrl } from './registry-url.mjs'
+import { normalizeNodeRange } from './node/node-requirement.mjs'
 
 export const DSH_METADATA_PATH = '@deepseek-ai%2fdsh/latest'
 
@@ -46,7 +47,8 @@ export function resolveDshRegistries(env = process.env) {
   return [{ name: 'custom', base, metadata: `${base}/${DSH_METADATA_PATH}` }, ...registries]
 }
 
-// 依次查询各软件源，返回版本号与命中的源地址（用于后续 npm install 指定 registry）。
+// 依次查询各软件源，返回版本号、命中的源地址（用于后续 npm install 指定 registry）
+// 与该版本声明的 Node 要求（engines.node，供动态选择兼容的 Node.js）。
 export async function fetchLatestDshVersion({ fetchImpl, registries, timeoutMs = 10_000 }) {
   if (!Array.isArray(registries) || registries.length === 0) {
     throw new Error('没有配置可用的 dsh 软件源。')
@@ -66,7 +68,10 @@ export async function fetchLatestDshVersion({ fetchImpl, registries, timeoutMs =
       if (!version) {
         throw new Error('软件源返回的版本信息无效')
       }
-      return { version, registry: registry.base }
+      // engines.node 是外部输入：校验成合法 semver range 后才随版本返回，
+      // 畸形或缺失时返回 null，交由调用方用兜底范围。
+      const nodeRange = normalizeNodeRange(manifest?.engines?.node)
+      return { version, registry: registry.base, nodeRange }
     } catch (error) {
       lastError = error
     }

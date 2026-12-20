@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises'
 import { stripTrailingSlashes } from '../dsh-registry.mjs'
 import { isAllowedRegistryUrl } from '../registry-url.mjs'
 import {
-  NODE_DIST_MIRRORS,
+  MANAGED_NODE_VERSION,
   NODE_DOWNLOAD_TIMEOUT_MS,
 } from './node-artifacts.mjs'
 
@@ -57,27 +57,41 @@ export async function downloadArchive(
   }
 }
 
-export function getNodeDistMirrors(env = process.env) {
+// Node.js 发行根的镜像顺序（不含 /vX.Y.Z）：官方源优先，国内镜像兜底；
+// DSH_DESKTOP_NODE_MIRROR 可指向内网镜像根目录并排在最前。
+export function getNodeDistRootMirrors(env = process.env) {
+  const roots = [
+    'https://nodejs.org/dist',
+    'https://cdn.npmmirror.com/binaries/node',
+  ]
   const override = env.DSH_DESKTOP_NODE_MIRROR?.trim()
-  const mirrors = [...NODE_DIST_MIRRORS]
-  if (!override) return mirrors
+  if (!override) return roots
   // 镜像决定下载哪个 Node.js 运行时，属于供应链入口：只接受 https（本机 http
   // 私有源例外），否则忽略并回退到内置源。
   const base = stripTrailingSlashes(override)
   if (!isAllowedRegistryUrl(base)) {
     console.warn('[node] 忽略不安全的 DSH_DESKTOP_NODE_MIRROR（仅接受 https，或本机 http 源）')
-    return mirrors
+    return roots
   }
-  return [base, ...mirrors]
+  // 允许旧写法带版本目录（.../v24.12.0）：折叠成镜像根，由调用方按目标版本
+  // 拼接 /vX.Y.Z，避免动态版本时出现 /vX/vY 这种重复路径。
+  const versionSuffix = /\/v\d+\.\d+\.\d+$/.exec(base)
+  return [versionSuffix ? base.slice(0, versionSuffix.index) : base, ...roots]
+}
+
+// 指定版本的发行目录镜像列表。默认版本沿用导出的常量，方便旧调用方与测试。
+export function getNodeDistMirrors(env = process.env, version = MANAGED_NODE_VERSION) {
+  return getNodeDistRootMirrors(env).map((root) => `${root}/v${version}`)
 }
 
 // 用体积很小的 SHASUMS256.txt 做探测，避免在不可达的源上白等十分钟下载超时。
 export async function resolveNodeDistMirror({
   fetchImpl = globalThis.fetch,
   env = process.env,
+  version = MANAGED_NODE_VERSION,
   probeTimeoutMs = NODE_MIRROR_PROBE_TIMEOUT_MS,
 } = {}) {
-  const mirrors = getNodeDistMirrors(env)
+  const mirrors = getNodeDistMirrors(env, version)
   for (const baseUrl of mirrors) {
     try {
       const response = await fetchImpl(`${baseUrl}/SHASUMS256.txt`, {

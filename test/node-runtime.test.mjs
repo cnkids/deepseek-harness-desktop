@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,7 @@ import {
   findCompatibleSystemNode,
   findInstalledManagedNode,
   getNodeArtifact,
+  pruneManagedRuntimes,
   inspectNodeInstallation,
   isCompatibleNodeVersion,
   resolveNodeEnvironment,
@@ -240,5 +241,72 @@ test('downloadArchive aborts a stalled response body', async () => {
     )
   } finally {
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('prunes old private Node runtimes and keeps only the one in use', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'managed-node-prune-'))
+  const platform = process.platform
+  const arch = process.arch
+  const keep = `node-v24.24.0-${platform}-${arch}`
+  const stale = `node-v26.15.1-${platform}-${arch}`
+  const otherPlatform = `node-v24.24.0-${platform}-other`
+  const staging = '.node-install-crashed'
+  try {
+    await Promise.all([
+      mkdir(path.join(root, keep), { recursive: true }),
+      mkdir(path.join(root, stale), { recursive: true }),
+      mkdir(path.join(root, otherPlatform), { recursive: true }),
+      mkdir(path.join(root, staging), { recursive: true }),
+      mkdir(path.join(root, 'unrelated'), { recursive: true }),
+    ])
+
+    const removed = await pruneManagedRuntimes({
+      runtimeRoot: root,
+      platform,
+      arch,
+      keepVersion: '24.24.0',
+    })
+
+    assert.deepEqual(removed.sort(), [staging, stale].sort())
+    const left = await readdir(root)
+    assert.deepEqual(left.sort(), [keep, otherPlatform, 'unrelated'].sort())
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('prunes every private Node runtime when a system Node is in use', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'managed-node-prune-system-'))
+  const platform = process.platform
+  const arch = process.arch
+  const managed = `node-v24.24.0-${platform}-${arch}`
+  try {
+    await mkdir(path.join(root, managed), { recursive: true })
+    await mkdir(path.join(root, 'node-v26.15.1-other-arch'), { recursive: true })
+
+    const removed = await pruneManagedRuntimes({ runtimeRoot: root, platform, arch })
+
+    assert.deepEqual(removed, [managed])
+    assert.deepEqual(await readdir(root), ['node-v26.15.1-other-arch'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('pruning a missing runtime directory is a no-op', async () => {
+  const root = path.join(os.tmpdir(), 'managed-node-prune-missing')
+  assert.deepEqual(
+    await pruneManagedRuntimes({ runtimeRoot: path.join(root, 'missing'), keepVersion: null }),
+    [],
+  )
+})
+
+test('pruning reports an empty removal list for an empty runtime directory', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'managed-node-prune-empty-'))
+  try {
+    assert.deepEqual(await pruneManagedRuntimes({ runtimeRoot: root, keepVersion: null }), [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

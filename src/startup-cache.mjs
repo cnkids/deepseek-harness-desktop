@@ -3,6 +3,7 @@ import path from 'node:path'
 import semver from 'semver'
 import { inspectDshPackage } from './dsh-runtime.mjs'
 import { isCompatibleNodeVersion } from './node-runtime.mjs'
+import { resolveNodeRequirement } from './node/node-requirement.mjs'
 
 const STARTUP_CACHE_VERSION = 1
 
@@ -35,7 +36,6 @@ export async function readStartupCache(
     if (
       !['system', 'managed'].includes(node?.source) ||
       !nodeVersion ||
-      !isCompatibleNodeVersion(nodeVersion) ||
       typeof node.nodePath !== 'string' ||
       typeof node.npxCliPath !== 'string' ||
       typeof dsh?.packageRoot !== 'string' ||
@@ -49,6 +49,11 @@ export async function readStartupCache(
     // from stale caches after a user removes or changes the global installation.
     const installation = await inspectDshPackage(dsh.packageRoot, dsh.source)
     if (!installation) return null
+    // 兼容性以已安装 DSH 自己的 engines.node 为准（缺失时退回默认范围），
+    // 不满足就不再信任这条缓存，改走启动流程重新选 Node。
+    if (!isCompatibleNodeVersion(nodeVersion, resolveNodeRequirement(installation.nodeRange))) {
+      return null
+    }
 
     return {
       nodeEnvironment: {

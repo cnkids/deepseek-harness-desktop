@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { isDshUpdateRequired } from '../dsh-runtime.mjs'
+import { resolveNodeRequirement } from '../node/node-requirement.mjs'
 // describeError 统一来自 redaction.mjs：出错信息里可能带出含凭据的软件源 URL。
 import { describeError } from '../redaction.mjs'
 import {
@@ -12,6 +13,7 @@ import {
   writeDshUpdateNotice,
 } from './dsh-update.mjs'
 import { createLaunchPreparer } from './dsh-update-launch.mjs'
+import { nodeEnvironmentForRequirement } from './node-environment.mjs'
 import { createInstallRunner, createVersionResolver } from './dsh-update-tasks.mjs'
 
 // Harness（@deepseek-ai/dsh）更新控制器：负责"查版本 → 决定是否提示 → 执行 npm
@@ -50,6 +52,7 @@ export function createDshUpdateController({
   restartHarness,
   onInstallationChanged,
   installDsh,
+  resolveNodeForRange,
 }) {
   const noticePath = dshUpdateNoticePath(userDataPath)
   const resolver = createVersionResolver({
@@ -63,7 +66,7 @@ export function createDshUpdateController({
     onInstallationChanged,
     noticePath,
   })
-  let state = { status: 'idle', installedVersion: null, latestVersion: null, error: null }
+  let state = { status: 'idle', installedVersion: null, latestVersion: null, nodeRange: null, error: null }
   let checkTask = null
   let updateTask = null
   let failedAt = 0
@@ -84,6 +87,7 @@ export function createDshUpdateController({
     reportStatus,
     showMessageBox,
     noticePath,
+    resolveNodeForRange,
     store: { setState, markFailed, getState: () => state },
   })
 
@@ -109,12 +113,26 @@ export function createDshUpdateController({
       stopHarness()
       let installation = null
       try {
-        installation = await runner.install({
+        // 目标版本的 Node 要求可能高于当前 Node：先换到兼容的 Node 再安装，
+        // 否则 npm 会带着不满足 engines 的运行时去装新版本。
+        const targetRange = resolveNodeRequirement(
+          state.nodeRange,
+          runtime.installed.nodeRange,
+        )
+        const active = await nodeEnvironmentForRequirement({
           nodeEnvironment: runtime.nodeEnvironment,
           env: runtime.env,
+          requiredRange: targetRange,
+          resolveNodeForRange,
+          reportStatus,
+        })
+        installation = await runner.install({
+          nodeEnvironment: active.nodeEnvironment,
+          env: active.env,
           version: target,
           registry: state.registry,
           isUpdate: true,
+          requiredRange: targetRange,
         })
         await runner.clearNotice()
         setState({ status: 'current', installedVersion: installation.version, error: null })
@@ -197,6 +215,7 @@ export function createDshUpdateController({
         setState({
           latestVersion: resolved.version ?? null,
           registry: resolved.registry,
+          nodeRange: resolved.nodeRange ?? null,
           stale: resolved.stale,
         })
 

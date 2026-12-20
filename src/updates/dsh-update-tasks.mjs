@@ -27,23 +27,28 @@ export function createVersionResolver({ fetchImpl, reportStatus, cachePath }) {
         message: 'Harness 版本检查完成',
         detail: `复用最近检查结果 ${cached.version}`,
       })
-      return { version: cached.version, registry: cached.registry ?? null, stale: false }
+      return {
+        version: cached.version,
+        registry: cached.registry ?? null,
+        nodeRange: cached.nodeRange ?? null,
+        stale: false,
+      }
     }
 
     reportStatus({ message: '正在检查 Harness 更新', detail: '依次查询 npm 官方源与国内镜像' })
     try {
-      const { version, registry } = await fetchLatestDshVersion({
+      const { version, registry, nodeRange } = await fetchLatestDshVersion({
         fetchImpl,
         registries: resolveDshRegistries(),
       })
-      await writeDshUpdateCache(cachePath, version, Date.now(), true, registry)
+      await writeDshUpdateCache(cachePath, version, Date.now(), true, registry, nodeRange)
       if (!registry.includes('registry.npmjs.org')) {
         reportStatus({
           message: 'Harness 版本检查完成',
           detail: `使用镜像源 ${registryDisplayName(registry)}`,
         })
       }
-      return { version, registry, stale: false }
+      return { version, registry, nodeRange, stale: false }
     } catch (error) {
       // 失败原因里可能带出含凭据的软件源 URL，日志前统一脱敏。
       console.warn('[dsh] update check failed', describeError(error))
@@ -60,13 +65,19 @@ export function createVersionResolver({ fetchImpl, reportStatus, cachePath }) {
             Date.now(),
             false,
             cached?.registry ?? null,
+            cached?.nodeRange ?? null,
           )
         } catch (cacheError) {
           console.warn('[dsh] unable to cache failed update check', cacheError)
         }
       }
       // stale=true：这个版本号不是刚联网查到的，调用方不能据此宣称"已是最新版本"。
-      return { version: fallbackVersion ?? null, registry: cached?.registry ?? null, stale: true }
+      return {
+        version: fallbackVersion ?? null,
+        registry: cached?.registry ?? null,
+        nodeRange: cached?.nodeRange ?? null,
+        stale: true,
+      }
     }
   }
 
@@ -100,7 +111,7 @@ export function createInstallRunner({
     progressTimer = null
   }
 
-  async function install({ nodeEnvironment, env, version, registry, isUpdate }) {
+  async function install({ nodeEnvironment, env, version, registry, isUpdate, requiredRange = null }) {
     const scope = nodeEnvironment.source === 'system' ? '用户全局环境' : '应用私有环境'
     startElapsedProgress(
       isUpdate ? '正在更新 DeepSeek Harness' : '正在安装 DeepSeek Harness',
@@ -113,9 +124,10 @@ export function createInstallRunner({
         platform: process.platform,
         env,
         registry,
+        requiredRange,
       })
       if (!installation) throw new Error('npm 完成后未找到 dsh 全局安装')
-      await onInstallationChanged?.(installation)
+      await onInstallationChanged?.(installation, nodeEnvironment)
       return installation
     } finally {
       stopElapsedProgress()

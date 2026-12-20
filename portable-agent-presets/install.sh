@@ -119,10 +119,22 @@ else
     info "已移除 dsh 空补丁占位 []"
   fi
   backup "$PATCH"
-  : >> "$PATCH"
-  printf '\n' >> "$PATCH"
-  cat "$WIRING" >> "$PATCH"
-  info "已接入受管声明块 -> $PATCH"
+  # 用户自己的 locked 块（如 cnkids 的 deploy.sh 写入）要靠“排在后面”才生效：
+  # 里面通常带着 agent-preset-registry 的 selectedDefault 等覆盖项。受管块若直接
+  # 追加到文件末尾就会抢在 locked 块之后、把用户设置顶掉，所以先插到 locked 块之前。
+  LOCKED_LINE="$(grep -nE '^# === .* \(locked\) BEGIN ===[[:space:]]*$' "$PATCH" | head -1 | cut -d: -f1 || true)"
+  if [ -n "$LOCKED_LINE" ]; then
+    TMP_INSERT="$(mktemp)"
+    { head -n "$((LOCKED_LINE - 1))" "$PATCH"; cat "$WIRING"; printf '\n'; tail -n +"$LOCKED_LINE" "$PATCH"; } > "$TMP_INSERT"
+    cat "$TMP_INSERT" > "$PATCH"
+    rm -f "$TMP_INSERT"
+    info "已接入受管声明块（插在 locked 块之前）-> $PATCH"
+  else
+    : >> "$PATCH"
+    printf '\n' >> "$PATCH"
+    cat "$WIRING" >> "$PATCH"
+    info "已接入受管声明块 -> $PATCH"
+  fi
 fi
 
 # ── 4) 收尾 ────────────────────────────────────────────────────────────────

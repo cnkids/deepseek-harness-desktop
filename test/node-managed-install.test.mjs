@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import * as tar from 'tar'
 import {
   MANAGED_NODE_VERSION,
   ensureManagedNode,
@@ -48,9 +50,10 @@ test('reuses an installed managed runtime without downloading anything', skipOnW
 test('refuses a private-runtime archive that fails SHA-256 verification', async () => {
   const artifact = getNodeArtifact(process.platform, process.arch)
   const served = []
+  const versioned = `/v${artifact.file.replace(/^node-v/, '').replace(/-(darwin|linux|win32).*$/, '')}`
   const server = createServer((request, response) => {
     served.push(`${request.method} ${request.url}`)
-    if (request.url === `/${artifact.file}`) {
+    if (request.url === `${versioned}/${artifact.file}`) {
       response.writeHead(200, { 'content-type': 'application/octet-stream' })
       response.end('tampered archive contents')
       return
@@ -76,8 +79,8 @@ test('refuses a private-runtime archive that fails SHA-256 verification', async 
     )
 
     // 探测用 HEAD，下载用 GET；镜像源要如实标注（本机 http 私有源是允许的）。
-    assert.equal(served.includes('HEAD /SHASUMS256.txt'), true)
-    assert.equal(served.includes(`GET /${artifact.file}`), true)
+    assert.equal(served.includes(`HEAD ${versioned}/SHASUMS256.txt`), true)
+    assert.equal(served.includes(`GET ${versioned}/${artifact.file}`), true)
     assert.deepEqual(progress.map((event) => event.phase), ['download-start', 'download', 'verify'])
     assert.equal(progress[0].source, 'mirror')
 
@@ -86,5 +89,54 @@ test('refuses a private-runtime archive that fails SHA-256 verification', async 
   } finally {
     server.close()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('downloads a dynamically selected Node release when the pinned baseline is too old', skipOnWindows, async () => {
+  const platform = process.platform
+  const arch = process.arch
+  const version = '99.0.0'
+  const stageRoot = await mkdtemp(path.join(os.tmpdir(), 'managed-node-dynamic-src-'))
+  const runtimeRoot = await mkdtemp(path.join(os.tmpdir(), 'managed-node-dynamic-runtime-'))
+  const folder = `node-v${version}-${platform}-${arch}`
+  try {
+    const stage = path.join(stageRoot, folder)
+    await mkdir(path.join(stage, 'bin'), { recursive: true })
+    await mkdir(path.join(stage, 'lib', 'node_modules', 'npm', 'bin'), { recursive: true })
+    await writeFile(
+      path.join(stage, 'bin', 'node'),
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v99.0.0"; else exit 0; fi\n',
+      { mode: 0o755 },
+    )
+    await writeFile(path.join(stage, 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'), '// fake')
+    // 官方归档里的内部符号链接应被跳过而不是判为不安全条目。
+    await symlink('../lib/node_modules/npm/bin/npx-cli.js', path.join(stage, 'bin', 'npx'))
+    const archivePath = path.join(stageRoot, `${folder}.tar.gz`)
+    await tar.c({ gzip: true, file: archivePath, cwd: stageRoot }, [folder])
+    const archive = await readFile(archivePath)
+    const file = `${folder}.tar.gz`
+    const sha256 = createHash('sha256').update(archive).digest('hex')
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/index.json')) return Response.json([{ version: `v${version}`, lts: 'Krypton' }])
+      if (url.endsWith('/SHASUMS256.txt')) return new Response(`${sha256}  ${file}\n`)
+      if (url.endsWith(`/${file}`)) return new Response(archive)
+      throw new Error(`unexpected ${url}`)
+    }
+
+    const installation = await ensureManagedNode({
+      runtimeRoot,
+      platform,
+      arch,
+      fetchImpl,
+      env: {},
+      requiredRange: '>=99.0.0',
+    })
+
+    assert.equal(installation.source, 'managed')
+    assert.equal(installation.version, version)
+    assert.equal(installation.nodePath, path.join(runtimeRoot, folder, 'bin', 'node'))
+  } finally {
+    await rm(stageRoot, { recursive: true, force: true })
+    await rm(runtimeRoot, { recursive: true, force: true })
   }
 })

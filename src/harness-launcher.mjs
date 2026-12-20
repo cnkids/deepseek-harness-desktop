@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { buildHarnessEnvironment, findUserDshInstallation, parseDshLaunchUrl } from './dsh-runtime.mjs'
-import { resolveNodeEnvironment } from './node-runtime.mjs'
+import { pruneManagedRuntimes, resolveNodeEnvironment } from './node-runtime.mjs'
 import { summarizeHarnessFailure } from './harness-diagnostics.mjs'
 import { describeError, stripLaunchToken } from './redaction.mjs'
 import { writeStartupCache } from './startup-cache.mjs'
@@ -67,6 +67,12 @@ export function createHarnessLauncher({
     if (startupCache) {
       nodeEnvironment = startupCache.nodeEnvironment
       installed = startupCache.dshInstallation
+      await pruneManagedRuntimes({
+        runtimeRoot,
+        platform: process.platform,
+        arch: process.arch,
+        keepVersion: nodeEnvironment.source === 'managed' ? nodeEnvironment.version : null,
+      })
       reportStatus({
         message: '正在复用上次运行环境',
         detail: `${nodeEnvironment.source === 'system' ? '用户' : '应用私有'} Node.js ${nodeEnvironment.version} · Harness ${installed.version}`,
@@ -91,12 +97,25 @@ export function createHarnessLauncher({
     })
   }
 
+  // 按指定范围准备一个兼容的 Node.js（系统优先，其次已有私有 runtime，最后下载）。
+  function resolveNodeByRange(requiredRange) {
+    return resolveNodeEnvironment({
+      runtimeRoot,
+      platform: process.platform,
+      arch: process.arch,
+      fetchImpl,
+      requiredRange,
+      onProgress: createNodeProgressReporter(reportStatus),
+    })
+  }
+
   // 更新控制器在装完新版本后调用：把新的 dsh 安装写回启动缓存，否则下次启动
   // 仍会从缓存里读到旧版本号，于是又提示一次刚装好的版本。
-  async function rememberInstallation(installation) {
-    if (!shouldUseStartupCache() || !nodeEnvironment || !installation) return
+  async function rememberInstallation(installation, nodeEnvironmentOverride = null) {
+    const environment = nodeEnvironmentOverride ?? nodeEnvironment
+    if (!shouldUseStartupCache() || !environment || !installation) return
     try {
-      await writeStartupCache(cachePath, nodeEnvironment, installation)
+      await writeStartupCache(cachePath, environment, installation)
     } catch (error) {
       console.warn('[startup] unable to persist environment cache', error)
     }
@@ -218,6 +237,9 @@ export function createHarnessLauncher({
       installed,
       env: baseEnvironment,
     })
+    // 更新时可能为了满足新版本的 engines.node 换了 Node 环境，后续启动与缓存
+    // 都要用新的那个。
+    if (prepared?.nodeEnvironment) nodeEnvironment = prepared.nodeEnvironment
     installed = prepared.installation
     await rememberInstallation(installed)
 
@@ -285,6 +307,8 @@ export function createHarnessLauncher({
     get nodeEnvironment() {
       return nodeEnvironment
     },
+    // 按范围准备兼容 Node：更新控制器在目标版本抬高 Node 要求时调用。
+    resolveNodeForRange: resolveNodeByRange,
     // 运行中的更新需要"当前 Node.js 环境 + 当前安装"，用于执行 npm 全局安装。
     get runtime() {
       if (!nodeEnvironment || !installed) return null

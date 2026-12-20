@@ -40,7 +40,11 @@ test('falls back to the mirror when the official registry is unreachable', async
     registries: resolveDshRegistries({}),
   })
 
-  assert.deepEqual(result, { version: '9.9.9', registry: 'https://registry.npmmirror.com' })
+  assert.deepEqual(result, {
+    version: '9.9.9',
+    registry: 'https://registry.npmmirror.com',
+    nodeRange: null,
+  })
   assert.equal(visited.length, 2)
 })
 
@@ -87,7 +91,11 @@ test('skips a registry that returns a version that is not valid semver', async (
   })
 
   assert.equal(visited.length, 2)
-  assert.deepEqual(result, { version: '1.2.3', registry: 'https://registry.npmmirror.com' })
+  assert.deepEqual(result, {
+    version: '1.2.3',
+    registry: 'https://registry.npmmirror.com',
+    nodeRange: null,
+  })
 })
 
 // 安全守卫：自定义源会决定装哪个包，明文 http 与 file: 都不允许（本机 http 例外）。
@@ -111,4 +119,22 @@ test('ignores an insecure custom registry override', () => {
 test('never shows registry credentials in status text', () => {
   assert.equal(registryDisplayName('https://user:secret@npm.example.com/path'), 'npm.example.com')
   assert.equal(registryDisplayName('not a url'), '未知软件源')
+})
+
+test('returns the engines.node range declared by the harness version', async () => {
+  const fetchImpl = async () =>
+    Response.json({ version: '0.3.0-rc.4', engines: { node: '^24.22.3 || >=26.13.1' } })
+
+  const result = await fetchLatestDshVersion({ fetchImpl, registries: resolveDshRegistries({}) })
+
+  assert.equal(result.nodeRange, '^24.22.3 || >=26.13.1')
+})
+
+test('ignores a malformed engines.node range from the registry', async () => {
+  const fetchImpl = async () =>
+    Response.json({ version: '0.3.0-rc.4', engines: { node: 'not a semver range || rm -rf /' } })
+
+  const result = await fetchLatestDshVersion({ fetchImpl, registries: resolveDshRegistries({}) })
+
+  assert.equal(result.nodeRange, null)
 })

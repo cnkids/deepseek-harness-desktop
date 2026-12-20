@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  MANAGED_NODE_VERSION,
   getNodeDistMirrors,
   NODE_DIST_MIRRORS,
   resolveNodeDistMirror,
@@ -17,7 +18,7 @@ test('lists the official source first and the domestic mirror second', () => {
 test('honours a custom mirror override', () => {
   const mirrors = getNodeDistMirrors({ DSH_DESKTOP_NODE_MIRROR: 'https://mirror.example.com/node/' })
 
-  assert.equal(mirrors[0], 'https://mirror.example.com/node')
+  assert.equal(mirrors[0], `https://mirror.example.com/node/v${MANAGED_NODE_VERSION}`)
   assert.equal(mirrors[1], NODE_DIST_MIRRORS[0])
 })
 
@@ -29,7 +30,7 @@ test('ignores an insecure custom mirror override', () => {
   }
 
   const local = getNodeDistMirrors({ DSH_DESKTOP_NODE_MIRROR: 'http://localhost:8080/node' })
-  assert.equal(local[0], 'http://localhost:8080/node')
+  assert.equal(local[0], `http://localhost:8080/node/v${MANAGED_NODE_VERSION}`)
 })
 
 test('probes SHASUMS256.txt with HEAD before downloading', async () => {
@@ -76,7 +77,7 @@ test('tries a custom mirror before the built-in ones', async () => {
     env: { DSH_DESKTOP_NODE_MIRROR: 'https://mirror.example.com' },
   })
 
-  assert.equal(baseUrl, 'https://mirror.example.com')
+  assert.equal(baseUrl, `https://mirror.example.com/v${MANAGED_NODE_VERSION}`)
   assert.equal(visited.length, 1)
 })
 

@@ -1,5 +1,7 @@
 import { isDshUpdateRequired } from '../dsh-runtime.mjs'
+import { resolveNodeRequirement } from '../node/node-requirement.mjs'
 import { describeError } from '../redaction.mjs'
+import { nodeEnvironmentForRequirement } from './node-environment.mjs'
 import {
   dshUpdateLaunchNotice,
   isDshUpdateNotified,
@@ -23,6 +25,7 @@ export function createLaunchPreparer({
   showMessageBox,
   noticePath,
   store,
+  resolveNodeForRange,
 }) {
   async function askToUpdate({ message, detail }) {
     const { response } = await showMessageBox({
@@ -38,32 +41,105 @@ export function createLaunchPreparer({
     return response === 0
   }
 
+  function ensureNode({ nodeEnvironment, env, requiredRange, errorPrefix }) {
+    return nodeEnvironmentForRequirement({
+      nodeEnvironment,
+      env,
+      requiredRange,
+      resolveNodeForRange,
+      reportStatus,
+    }).catch((error) => {
+      throw new Error(`${errorPrefix}：${describeError(error)}`)
+    })
+  }
+
+  async function installFirst({ nodeEnvironment, env, latestVersion, nodeRange, registry }) {
+    const targetRange = resolveNodeRequirement(nodeRange)
+    const active = await ensureNode({
+      nodeEnvironment,
+      env,
+      requiredRange: targetRange,
+      errorPrefix: '无法准备安装 DeepSeek Harness 所需的 Node.js',
+    })
+    try {
+      const installation = await runner.install({
+        nodeEnvironment: active.nodeEnvironment,
+        env: active.env,
+        version: latestVersion ?? 'latest',
+        registry,
+        isUpdate: false,
+        requiredRange: targetRange,
+      })
+      return { installation, nodeEnvironment: active.nodeEnvironment }
+    } catch (error) {
+      throw new Error(
+        `无法在${scopeLabel(active.nodeEnvironment)}安装 DeepSeek Harness：${describeError(error)}`,
+      )
+    }
+  }
+
+  async function installUpdate({
+    nodeEnvironment,
+    env,
+    latestVersion,
+    nodeRange,
+    installedRange,
+    registry,
+    onSuccess,
+  }) {
+    const targetRange = resolveNodeRequirement(nodeRange, installedRange)
+    const active = await ensureNode({
+      nodeEnvironment,
+      env,
+      requiredRange: targetRange,
+      errorPrefix: '无法准备更新 DeepSeek Harness 所需的 Node.js',
+    })
+    const installation = await runner.install({
+      nodeEnvironment: active.nodeEnvironment,
+      env: active.env,
+      version: latestVersion,
+      registry,
+      isUpdate: true,
+      requiredRange: targetRange,
+    })
+    await onSuccess(installation)
+    return { installation, nodeEnvironment: active.nodeEnvironment }
+  }
+
   async function prepare({ nodeEnvironment, installed, env }) {
     store.setState({ installedVersion: installed?.version ?? null, error: null })
-    const { version: latestVersion, registry, stale } = await resolver.resolve({
+    const { version: latestVersion, registry, nodeRange, stale } = await resolver.resolve({
       installedVersion: installed?.version ?? null,
     })
-    store.setState({ latestVersion: latestVersion ?? null, registry, stale })
+    store.setState({
+      latestVersion: latestVersion ?? null,
+      registry,
+      stale,
+      nodeRange: nodeRange ?? null,
+    })
 
     if (!installed) {
       // 首次安装没有旧版本可退，失败必须让启动流程报出可执行的错（含装到哪个环境）。
-      let installation
-      try {
-        installation = await runner.install({
-          nodeEnvironment,
-          env,
-          version: latestVersion ?? 'latest',
-          registry,
-          isUpdate: false,
-        })
-      } catch (error) {
-        throw new Error(`无法在${scopeLabel(nodeEnvironment)}安装 DeepSeek Harness：${describeError(error)}`)
-      }
-      store.setState({ status: 'current', installedVersion: installation.version })
-      return { installation, notice: '' }
+      const result = await installFirst({
+        nodeEnvironment,
+        env,
+        latestVersion,
+        nodeRange,
+        registry,
+      })
+      store.setState({ status: 'current', installedVersion: result.installation.version })
+      return { installation: result.installation, notice: '', nodeEnvironment: result.nodeEnvironment }
     }
 
-    const label = scopeLabel(nodeEnvironment)
+    // 先确保能运行已安装版本（用户可能选择稍后更新）。
+    const installedRange = resolveNodeRequirement(installed.nodeRange)
+    const running = await ensureNode({
+      nodeEnvironment,
+      env,
+      requiredRange: installedRange,
+      errorPrefix: `当前 Node.js ${nodeEnvironment.version} 不满足 DeepSeek Harness v${installed.version} 要求的 ${installedRange}`,
+    })
+    const label = scopeLabel(running.nodeEnvironment)
     if (!isDshUpdateRequired(installed.version, latestVersion)) {
       reportStatus({
         message: 'DeepSeek Harness 已就绪',
@@ -71,14 +147,17 @@ export function createLaunchPreparer({
         detail: `${stale || !latestVersion ? '使用已安装版本' : '已是最新版本'} ${installed.version} · ${label}`,
       })
       store.setState({ status: 'current' })
-      return { installation: installed, notice: '' }
+      return { installation: installed, notice: '', nodeEnvironment: running.nodeEnvironment }
     }
 
     store.setState({ status: 'available' })
     const notice = await readDshUpdateNotice(noticePath)
-    if (isDshUpdateNotified(notice, latestVersion)) {
-      return { installation: installed, notice: dshUpdateLaunchNotice(store.getState()) }
+    const skipped = {
+      installation: installed,
+      notice: dshUpdateLaunchNotice(store.getState()),
+      nodeEnvironment: running.nodeEnvironment,
     }
+    if (isDshUpdateNotified(notice, latestVersion)) return skipped
     await writeDshUpdateNotice(noticePath, latestVersion)
 
     const confirmed = await askToUpdate({
@@ -86,21 +165,22 @@ export function createLaunchPreparer({
       detail:
         '选择「立即更新」会在本次启动前完成更新；选择「稍后」将先用当前版本启动，之后可从系统托盘随时更新。',
     })
-    if (!confirmed) {
-      return { installation: installed, notice: dshUpdateLaunchNotice(store.getState()) }
-    }
+    if (!confirmed) return skipped
 
     try {
-      const installation = await runner.install({
+      const result = await installUpdate({
         nodeEnvironment,
         env,
-        version: latestVersion,
+        latestVersion,
+        nodeRange,
+        installedRange,
         registry,
-        isUpdate: true,
+        onSuccess: async (installation) => {
+          await runner.clearNotice()
+          store.setState({ status: 'current', installedVersion: installation.version, error: null })
+        },
       })
-      await runner.clearNotice()
-      store.setState({ status: 'current', installedVersion: installation.version, error: null })
-      return { installation, notice: '' }
+      return { installation: result.installation, notice: '', nodeEnvironment: result.nodeEnvironment }
     } catch (error) {
       console.warn('[dsh] update failed, using installed version', describeError(error))
       store.markFailed(error, 'update')
@@ -108,7 +188,7 @@ export function createLaunchPreparer({
         message: 'Harness 更新失败',
         detail: `继续使用已安装版本 ${installed.version} · ${label}`,
       })
-      return { installation: installed, notice: dshUpdateLaunchNotice(store.getState()) }
+      return skipped
     }
   }
 

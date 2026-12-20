@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir } from 'node:fs/promises'
 import { createWriteStream } from 'node:fs'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -9,9 +9,9 @@ import {
   commandOutput,
   fileExists,
   isCompatibleNodeVersion,
-  managedNodeInstallDirectory,
   managedNpxCliRelativePath,
 } from './node-artifacts.mjs'
+import { FALLBACK_NODE_RANGE } from './node-requirement.mjs'
 
 const UNSAFE_TAR_ENTRY_TYPES = new Set([
   'SymbolicLink',
@@ -60,6 +60,10 @@ export async function extractArchive(artifact, archivePath, extractDir) {
       cwd: extractDir,
       strip: 1,
       filter: (entryPath, entry) => {
+        // 官方 Node 归档自带 bin/npm、bin/npx、bin/corepack 三个内部符号链接；
+        // 私有运行时只需要 node 与 lib/node_modules/npm/bin 下的真实文件，直接跳过
+        // 这些链接条目（不创建链接，也不因此判整个归档非法）。
+        if (entry?.type === 'SymbolicLink' || entry?.type === 'Link') return false
         try {
           validateTarEntry(entryPath, entry)
           const size = Number(entry?.size ?? 0)
@@ -174,7 +178,11 @@ async function extractZipSafely(zipPath, destinationRoot) {
   })
 }
 
-export async function assertManagedRuntime(runtimeDir, platform = process.platform) {
+export async function assertManagedRuntime(
+  runtimeDir,
+  platform = process.platform,
+  requiredRange = FALLBACK_NODE_RANGE,
+) {
   const nodePath =
     platform === 'win32'
       ? path.join(runtimeDir, 'node.exe')
@@ -191,8 +199,8 @@ export async function assertManagedRuntime(runtimeDir, platform = process.platfo
     if (!metadata.isSymbolicLink()) await chmod(nodePath, 0o755)
   }
   const version = await commandOutput(nodePath, ['--version'])
-  if (!isCompatibleNodeVersion(version)) {
-    throw new Error(`下载的 Node.js 版本不兼容：${version || '未知版本'}`)
+  if (!isCompatibleNodeVersion(version, requiredRange)) {
+    throw new Error(`Node.js 版本不满足要求 ${requiredRange}：${version || '未知版本'}`)
   }
   return {
     source: 'managed',
@@ -206,14 +214,32 @@ export async function findInstalledManagedNode({
   runtimeRoot,
   platform = process.platform,
   arch = process.arch,
+  requiredRange = FALLBACK_NODE_RANGE,
 }) {
-  const installDir = managedNodeInstallDirectory(runtimeRoot, platform, arch)
-  if (!(await fileExists(installDir))) return null
-
+  let entries
   try {
-    return await assertManagedRuntime(installDir, platform)
+    entries = await readdir(runtimeRoot)
   } catch {
-    await rm(installDir, { recursive: true, force: true })
     return null
   }
+  const candidates = entries
+    .filter((entry) => /^node-v(\d+\.\d+\.\d+)-(.+)$/.exec(entry)?.[2] === `${platform}-${arch}`)
+    .map((entry) => path.join(runtimeRoot, entry))
+  const runtimes = await Promise.all(
+    candidates.map(async (dir) => {
+      try {
+        return await assertManagedRuntime(dir, platform, requiredRange)
+      } catch {
+        // 损坏或不再满足要求的旧私有 runtime 不再沿用；保持原样，不擅自删除
+        // 可能正被其它进程使用的目录。
+        return null
+      }
+    }),
+  )
+  return runtimes
+    .filter((runtime) => runtime !== null)
+    .reduce(
+      (best, runtime) => (best === null || semver.gt(runtime.version, best.version) ? runtime : best),
+      null,
+    )
 }

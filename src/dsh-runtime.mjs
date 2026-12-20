@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import semver from 'semver'
 import { windowsSystemBinary } from './system-binaries.mjs'
+import { isCompatibleNodeVersion } from './node/node-artifacts.mjs'
+import { normalizeNodeRange } from './node/node-requirement.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -52,6 +54,8 @@ export async function readDshUpdateCache(cachePath) {
       successful: cached?.successful !== false,
       // 记录命中的软件源，缓存期内更新 dsh 时才能继续走同一个源。
       registry: typeof cached?.registry === 'string' ? cached.registry : null,
+      // 该版本的 Node 要求随版本一起缓存，离线时也能按它校验本地 Node。
+      nodeRange: normalizeNodeRange(cached?.nodeRange),
     }
   } catch {
     return null
@@ -64,6 +68,7 @@ export async function writeDshUpdateCache(
   checkedAt = Date.now(),
   successful = true,
   registry = null,
+  nodeRange = null,
 ) {
   const cleanedVersion = semver.clean(version)
   if (!cleanedVersion || !Number.isFinite(checkedAt) || checkedAt <= 0) {
@@ -71,6 +76,8 @@ export async function writeDshUpdateCache(
   }
   const payload = { version: cleanedVersion, checkedAt, successful }
   if (registry) payload.registry = registry
+  const normalizedRange = normalizeNodeRange(nodeRange)
+  if (normalizedRange) payload.nodeRange = normalizedRange
   await mkdir(path.dirname(cachePath), { recursive: true })
   await writeFile(cachePath, `${JSON.stringify(payload)}\n`, 'utf8')
 }
@@ -135,6 +142,7 @@ export async function inspectDshPackage(packageRoot, source = 'unknown') {
       version,
       packageRoot: path.resolve(packageRoot),
       binPath,
+      nodeRange: normalizeNodeRange(manifest.engines?.node),
     }
   } catch {
     return null
@@ -254,11 +262,19 @@ export async function updateGlobalDsh({
   platform = process.platform,
   env = process.env,
   registry = null,
+  requiredRange = null,
 }) {
   // 版本号来自软件源，是唯一会进入 npm 安装参数的外部数据：这里再做一次
   // 纵深防御，只放行合法 semver（或字面量 latest）。
   const target = version === 'latest' ? 'latest' : semver.valid(semver.clean(String(version ?? '')))
   if (!target) throw new Error('拒绝安装无效的 Harness 版本号。')
+  // 安装前预检：不满足目标 DSH 声明的 engines.node 时直接给出可执行的提示，
+  // 而不是把 npm 的原始 stderr 丢给用户。
+  if (requiredRange && !isCompatibleNodeVersion(nodeEnvironment.version, requiredRange)) {
+    throw new Error(
+      `当前 Node.js ${nodeEnvironment.version} 不满足 DeepSeek Harness 要求的 ${requiredRange}，请升级 Node.js 或改用应用私有 Node.js。`,
+    )
+  }
 
   const args = [
     npmCliPath(nodeEnvironment),

@@ -33,6 +33,7 @@ test('reuses a fresh version cache without touching the network', async () => {
       version: '1.2.3',
       registry: 'https://registry.npmjs.org',
       stale: false,
+      nodeRange: null,
     })
     assert.equal(fetched, 0)
     assert.match(statuses[0].detail, /复用最近检查结果 1\.2\.3/)
@@ -62,6 +63,7 @@ test('falls back to the last known version when every registry is unreachable', 
       registry: 'https://registry.npmjs.org',
       // stale=true：结果来自缓存而不是刚联网查到，调用方不能据此宣称"已是最新版本"。
       stale: true,
+      nodeRange: null,
     })
     assert.equal(statuses.some((status) => /无法联网检查/.test(status.message)), true)
     // 失败结果按 5 分钟短期缓存写回，避免频繁重试。
@@ -85,7 +87,7 @@ test('keeps the installed version when the check fails and nothing is cached', a
 
     const result = await resolver.resolve({ installedVersion: '1.1.0', force: true })
 
-    assert.deepEqual(result, { version: '1.1.0', registry: null, stale: true })
+    assert.deepEqual(result, { version: '1.1.0', registry: null, stale: true, nodeRange: null })
   } finally {
     await rm(userDataPath, { recursive: true, force: true })
   }

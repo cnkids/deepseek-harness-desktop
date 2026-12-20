@@ -210,3 +210,47 @@ test('remembers the prepared installation in the startup cache', async () => {
     await fixtures.cleanup()
   }
 })
+
+test('adopts the Node environment returned by the update preparer', async () => {
+  const fixtures = await createFixtures(FAKE_DSH_SOURCE)
+  const record = createRecorder()
+  let launcher = null
+  try {
+    await withEnvironment(async () => {
+      const nextNode = {
+        source: 'managed',
+        version: '26.13.1',
+        nodePath: process.execPath,
+        npxCliPath: path.join(path.dirname(process.execPath), 'npx-cli.js'),
+      }
+      launcher = createHarnessLauncher({
+        app: { isPackaged: false, getPath: () => fixtures.root },
+        userDataPath: fixtures.root,
+        fetchImpl: (url, options) => fetch(url, options),
+        reportStatus: (status) => record.statuses.push(status),
+        loadLoadingPage: async () => {},
+        loadUrl: async (url) => record.loaded.push(url),
+        isQuitting: () => false,
+        dshCommand: {
+          loadState: async () => {},
+          refresh: async () => {},
+          promptOnce: async () => {},
+        },
+        dshUpdate: {
+          prepareForLaunch: async () => ({
+            installation: fixtures.installation,
+            notice: '',
+            nodeEnvironment: nextNode,
+          }),
+        },
+      })
+      await launcher.start()
+
+      assert.equal(launcher.runtime.nodeEnvironment.version, '26.13.1')
+      assert.equal(launcher.runtime.nodeEnvironment.source, 'managed')
+    })
+  } finally {
+    launcher?.stop()
+    await fixtures.cleanup()
+  }
+})

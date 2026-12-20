@@ -70,9 +70,9 @@ xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness Desktop.app"
 ## 首次启动
 
 1. 打开 DeepSeek Harness Desktop。
-2. 首次启动时，应用检查本机是否存在兼容的 Node.js 与全局安装的 `dsh`。
-3. 如果没有，应用下载并校验一份仅供自身使用的私有 Node.js runtime。
-4. 使用系统 Node.js 时，应用在用户的 npm 全局环境安装或更新 `@deepseek-ai/dsh`；只有本机没有兼容的 Node.js 时，应用才下载私有 runtime 并把 Harness 装到那里。
+2. 首次启动时，应用检查本机是否存在兼容的 Node.js 与全局安装的 `dsh`。是否兼容以 `@deepseek-ai/dsh` 版本自己声明的 `engines.node` 为准（从 npm 清单或已安装的 `package.json` 读取）；拿不到声明时才用兜底范围。
+3. 如果没有满足要求的 Node.js，应用按该范围准备一份仅供自身使用的私有 Node.js runtime：默认基线为 24.24.0；若目标 DSH 要求更高，则从 Node.js 官方版本索引动态挑选满足范围的最新 LTS，并用该版本的 `SHASUMS256.txt` 校验归档。
+4. 使用系统 Node.js 时，应用在用户的 npm 全局环境安装或更新 `@deepseek-ai/dsh`；安装前会再校验目标版本的 `engines.node`，不满足时先换到兼容的 Node.js 再装。
 5. 健康检查通过后，桌面窗口自动进入 Harness，并保存已验证的启动环境快照。
 
 首次启动需要联网访问 Node.js、npm 与 DeepSeek Harness 相关服务，耗时取决于网络状况。后续启动直接复用上次已验证的 Node.js 与 Harness 路径，仅在缓存失效时重新检测环境；Harness 更新检查结果会短期缓存，避免频繁联网阻塞启动。启动失败时可以在启动页直接重试。
@@ -86,18 +86,18 @@ xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness Desktop.app"
 | 私有 Node.js 下载 | `nodejs.org/dist` | `cdn.npmmirror.com/binaries/node` |
 | `@deepseek-ai/dsh` 查询与安装 | `registry.npmjs.org` | `registry.npmmirror.com` |
 
-探测只用几 KB 的 `SHASUMS256.txt` 做一次 HEAD 请求（5 秒超时），因此无法访问境外地址的机器会很快切换，而不是等到下载超时。镜像内容与官方一致，Node.js 归档仍会通过固定 SHA-256 校验；启动页会显示实际使用的下载来源。
+探测只用几 KB 的 `SHASUMS256.txt` 做一次 HEAD 请求（5 秒超时），因此无法访问境外地址的机器会很快切换，而不是等到下载超时。镜像内容与官方一致：基线版本（24.24.0）用写死的 SHA-256 校验，动态挑选的版本用对应 `SHASUMS256.txt` 里的 SHA-256 校验；启动页会显示实际使用的下载来源。
 
 如需指向企业内网或代理，可用环境变量指定（会排在官方源之前优先尝试）：
 
 ```sh
 # 把尖括号里的地址换成你自己的内网地址
-DSH_DESKTOP_NODE_MIRROR=https://<内网镜像域名>/node/v24.12.0 \
+DSH_DESKTOP_NODE_MIRROR=https://<内网镜像域名>/node \
 DSH_DESKTOP_NPM_REGISTRY=https://<内网 registry 域名> \
 npm start
 ```
 
-`DSH_DESKTOP_NODE_MIRROR` 指向 Node.js 发行目录（不含文件名），`DSH_DESKTOP_NPM_REGISTRY` 指向 npm registry 根地址。软件源会决定装的是哪个包、哪个运行时，因此覆盖值只接受 `https://`（本机 `http://127.0.0.1`、`http://localhost` 私有源例外），其他值会被忽略并回退到官方源；日志与启动页只显示源的主机名，不会带出 URL 里的账号密码。
+`DSH_DESKTOP_NODE_MIRROR` 指向 Node.js 发行镜像的根目录（应用会拼接 `/vX.Y.Z`；旧写法末尾带版本目录也兼容），`DSH_DESKTOP_NPM_REGISTRY` 指向 npm registry 根地址。软件源会决定装的是哪个包、哪个运行时，因此覆盖值只接受 `https://`（本机 `http://127.0.0.1`、`http://localhost` 私有源例外），其他值会被忽略并回退到官方源；日志与启动页只显示源的主机名，不会带出 URL 里的账号密码。
 
 ## Harness 更新提示
 
@@ -130,15 +130,20 @@ npm start
 ```text
 启动应用
    │
-   ├─ 找到兼容的系统 Node.js（^22.19.0 或 >=24.0.0）
+   ├─ 读取 DSH 的 engines.node（目标版本清单 / 已安装 package.json / 兜底范围）
    │
-   └─ 未找到 → 探测下载源（官方 → 国内镜像）→ 下载 Node.js 24.12.0
-              → SHA-256 校验 → 安装到私有目录
+   ├─ 找到满足要求的系统 Node.js
    │
-   └─ 查询 @deepseek-ai/dsh 最新版本（官方源 → 国内镜像）
+   └─ 未找到 → 复用已安装且满足要求的私有 Node.js
+              → 否则下载：基线 24.24.0 满足要求就用固定 SHA-256 的归档；
+                不满足则查 nodejs.org/dist/index.json 挑满足范围的最新 LTS，
+                用该版本 SHASUMS256.txt 校验后安装到私有目录
    │
-   ├─ 没有装过 → 静默安装
-   ├─ 有新版本 → 询问一次（立即更新 / 稍后启动）
+   └─ 查询 @deepseek-ai/dsh 最新版本（官方源 → 国内镜像，清单同时带 engines.node）
+   │
+   ├─ 没有装过 → 静默安装（装前按目标 engines 校验 / 准备 Node）
+   ├─ 有新版本 → 询问一次（立即更新 / 稍后启动）；更新前若当前 Node 不满足
+   │             目标要求，先准备兼容的 Node 再安装
    └─ 已是最新 → 直接复用
    │
    └─ 系统 Node.js → 复用/更新用户全局 dsh
@@ -150,6 +155,8 @@ npm start
    │
    └─ 常驻期间每 6 小时复查版本，托盘可随时手动更新
 ```
+
+私有 Node.js 版本按目录分开存放，应用只保留当前正在使用的那一份：解析环境或复用启动缓存时会清理其它 `node-v*` 版本、异常退出留下的 `.node-install-*` 暂存目录；使用系统 Node.js 时会清掉这些私有版本。清理只发生在 `userData/runtime/` 内，不会碰系统 Node.js 或其他项目自带的 Node。
 
 托管 runtime 位于 Electron 的 `userData` 目录。桌面端不会覆盖 `DSH_HOME`：默认与命令行共用 `~/.dsh`，因此通过 `dsh plugin --profile web add ...` 安装的插件会在桌面端下次启动时生效（安装后需要重启应用）；如果启动环境显式设置了 `DSH_HOME`，桌面端会原样继承。
 
@@ -167,9 +174,9 @@ npm start
 
 如果终端里仍提示找不到 `dsh`，通常是下面两种情况之一。
 
-**一、Node.js 版本不在兼容范围内**
+**一、Node.js 版本不在目标 DSH 的兼容范围内**
 
-范围是 `^22.19.0 || >=24.0.0`，即 22.19.0 及以上的 22.x，或 24.x 及以上。20.x 与 23.x 都不被接受——应用会判定本机没有兼容的 Node.js，转而下载并使用私有 runtime，`dsh` 自然不在你的 `PATH` 上。建议装 24.x LTS。
+兼容范围由 `@deepseek-ai/dsh` 的 `engines.node` 决定：当前 0.3.0-rc.4 要求 `^24.22.3 || >=26.13.1`（24.22.3 及以上的 24.x，或 26.13.1 及以上）。旧版 DSH 各自声明自己的范围；只有清单里读不到声明时才退回兜底范围 `^22.19.0 || >=24.0.0`。本机 Node.js 不满足要求时，应用会按范围下载/切换私有 runtime，此时 `dsh` 不在你的 `PATH` 上；建议装 24.x LTS（如 24.24.0）并在升级后重开应用。
 
 **二、npm 全局目录不在 `PATH` 上**
 
@@ -287,7 +294,7 @@ CI 会在 macOS、Windows、Linux 三个平台各跑一遍 `npm test`，因此**
 维护者在干净且已同步的 `main` 分支运行：
 
 ```sh
-npm run release -- 0.3.1
+npm run release -- 0.3.2
 ```
 
 脚本会更新版本、运行测试、创建 release commit 和 `v0.3.1` tag，再推送到 GitHub。发布工作流随后在原生 runner 上构建各平台安装包、生成 SHA-256 摘要、写出自动更新清单 `latest.json` 并创建 GitHub Release。
@@ -297,6 +304,15 @@ npm run release -- 0.3.1
 完整配置与发布流程见[发布说明](docs/releasing.md)。
 
 ## 版本记录
+
+### 0.3.2
+
+- **私有 Node.js 运行时改为按 DSH 的 `engines.node` 动态准备**：查询 `@deepseek-ai/dsh` 版本时一并读取 npm 清单里的 `engines.node` 并随版本缓存，已安装的 dsh 也直接读本地 `package.json`；系统 Node 校验、私有 Node 选择、首次安装 / 启动时更新 / 运行中更新与启动缓存复核全部以该范围为准（读不到声明时才退回兜底范围 `^22.19.0 || >=24.0.0`）。
+- 私有 Node 基线升至 **24.24.0**（6 个平台固定 SHA-256 同步为官方值）；DSH 要求超出基线时自动查 Node.js 官方/镜像版本索引，挑选满足范围的最新 LTS，并用该版本的 `SHASUMS256.txt` 校验归档。顺带修复官方 Node `.tar.gz` 内 `bin/npm`、`bin/npx`、`bin/corepack` 三个内部符号链接被解压校验判为不安全条目而安装失败的问题（现在安全跳过这些链接）。`DSH_DESKTOP_NODE_MIRROR` 支持镜像根目录写法，旧的带版本目录写法也兼容。
+- 更新 dsh 前先校验目标版本的 `engines.node`：当前 Node 不满足时先切换/准备兼容的 Node，再执行 npm 安装；安装函数内部还会再预检一次。更新成功后新的 Node 环境会写回启动缓存，重启后用新环境启动。
+- 自动清理旧私有 Node：解析 Node 环境与复用启动缓存时只保留当前正在使用的那一个 `node-v*` 版本目录，并清理异常退出残留的 `.node-install-*`；使用系统 Node 时清掉全部私有 runtime。清理只发生在 `userData/runtime/`，删除失败静默跳过。
+- `portable-agent-presets` 适配 dsh 0.3.x：`standard-zh` 删除已移除的 `@deepseek-ai/dsh-tool-subagent-control/list-agents` 子路径行、`modelSelectionSettings` 改为 `modelSelection`、删除已不存在的 `backgroundMode`、移除 persona 中已不被支持的 `{{cwd}}` 变量；`generate-presets.mjs` 自动剔除旧 list-agents 行；`install.sh` / `install.ps1` 的受管块改为插在用户 locked 块之前（避免覆盖用户的 `selectedDefault` 等配置）。
+- 新增 Node 要求解析、按版本索引 / SHASUMS256 动态选版、私有 Node 清理、更新时切换 Node 等单测；测试总数 186 → 209。SonarQube 新增问题 0，质量门通过。
 
 ### 0.3.1
 

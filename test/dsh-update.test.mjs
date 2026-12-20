@@ -112,13 +112,14 @@ test('persists the prompted version and rejects tampered notice files', async ()
   }
 })
 
-function createInstallation(version) {
+function createInstallation(version, nodeRange = null) {
   return {
     source: 'global',
     version,
     packageRoot: '/npm/lib/node_modules/@deepseek-ai/dsh',
     binPath: '/npm/bin/dsh.js',
     binDir: '/npm/bin',
+    nodeRange,
   }
 }
 
@@ -130,6 +131,9 @@ async function setupHarness({
   failInstall = false,
   fetchFails = false,
   restartHarness = null,
+  installedNodeRange = null,
+  latestEngines = null,
+  resolveNodeForRange = null,
 } = {}) {
   const userDataPath = await createTempUserData()
   const nodeEnvironment = {
@@ -142,13 +146,19 @@ async function setupHarness({
   const dialogs = []
   const statuses = []
   let manifestVersion = latestVersion
+  let manifestEngines = latestEngines
   let fetchShouldFail = fetchFails
-  let installed = installedVersion ? createInstallation(installedVersion) : null
+  let installed = installedVersion ? createInstallation(installedVersion, installedNodeRange) : null
+  const installArgs = []
+  const installEnvs = []
 
   const controller = createDshUpdateController({
     fetchImpl: async () => {
       if (fetchShouldFail) throw new Error('getaddrinfo ENOTFOUND')
-      return Response.json({ version: manifestVersion })
+      return Response.json({
+        version: manifestVersion,
+        ...(manifestEngines ? { engines: { node: manifestEngines } } : {}),
+      })
     },
     reportStatus: (status) => statuses.push(status),
     showMessageBox: async (options) => {
@@ -163,14 +173,17 @@ async function setupHarness({
       (async () => {
         calls.push('restart')
       }),
-    onInstallationChanged: (installation) => {
+    onInstallationChanged: (installation, nodeEnvironment) => {
       installed = installation
+      installEnvs.push(nodeEnvironment)
     },
-    installDsh: async ({ version }) => {
+    installDsh: async ({ version, nodeEnvironment, requiredRange }) => {
       calls.push(`install:${version}`)
+      installArgs.push({ nodeEnvironment, requiredRange })
       if (failInstall) throw new Error('npm 安装失败')
       return createInstallation(version)
     },
+    resolveNodeForRange,
   })
 
   return {
@@ -178,6 +191,8 @@ async function setupHarness({
     calls,
     dialogs,
     statuses,
+    installArgs,
+    installEnvs,
     nodeEnvironment,
     userDataPath,
     prepare: (overrides = {}) =>
@@ -186,8 +201,9 @@ async function setupHarness({
         installed: overrides.installed ?? installed,
         env: {},
       }),
-    setLatest: (version) => {
+    setLatest: (version, engines = null) => {
       manifestVersion = version
+      manifestEngines = engines
     },
     setFetchFails: (value) => {
       fetchShouldFail = value
@@ -432,6 +448,86 @@ test('does not start a second install while the harness is restarting', async ()
     releaseRestart()
     await first
     assert.equal(harness.controller.state.status, 'current')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('prepares a compatible Node before the first install when the target requires it', async () => {
+  const nextNode = {
+    source: 'managed',
+    version: '26.13.1',
+    nodePath: '/app/runtime/bin/node',
+    npxCliPath: '/app/runtime/npm/npx-cli.js',
+  }
+  const ranges = []
+  const harness = await setupHarness({
+    installedVersion: null,
+    latestEngines: '^26.13.1',
+    resolveNodeForRange: async (range) => {
+      ranges.push(range)
+      return nextNode
+    },
+  })
+  try {
+    const result = await harness.prepare({ installed: null })
+
+    assert.deepEqual(ranges, ['^26.13.1'])
+    assert.equal(harness.installArgs[0].nodeEnvironment, nextNode)
+    assert.equal(harness.installArgs[0].requiredRange, '^26.13.1')
+    assert.equal(result.nodeEnvironment, nextNode)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('switches Node for a running update when the new version needs it', async () => {
+  const nextNode = {
+    source: 'managed',
+    version: '26.13.1',
+    nodePath: '/app/runtime/bin/node',
+    npxCliPath: '/app/runtime/npm/npx-cli.js',
+  }
+  const ranges = []
+  const harness = await setupHarness({
+    responses: [1, 0],
+    latestEngines: '^26.13.1',
+    resolveNodeForRange: async (range) => {
+      ranges.push(range)
+      return nextNode
+    },
+  })
+  try {
+    await harness.prepare()
+    await harness.controller.menuItem().click()
+
+    assert.deepEqual(harness.calls, ['stop', 'install:1.2.3', 'restart'])
+    assert.deepEqual(ranges, ['^26.13.1'])
+    assert.equal(harness.installArgs[0].nodeEnvironment, nextNode)
+    assert.equal(harness.installArgs[0].requiredRange, '^26.13.1')
+    assert.equal(harness.installEnvs[0], nextNode)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('keeps the current Node when it already satisfies the target requirement', async () => {
+  let switches = 0
+  const harness = await setupHarness({
+    responses: [0],
+    latestEngines: '>=24.0.0',
+    resolveNodeForRange: async () => {
+      switches += 1
+      throw new Error('should not switch')
+    },
+  })
+  try {
+    const result = await harness.prepare()
+
+    assert.equal(switches, 0)
+    assert.equal(harness.installArgs[0].nodeEnvironment, harness.nodeEnvironment)
+    assert.equal(harness.installArgs[0].requiredRange, '>=24.0.0')
+    assert.equal(result.nodeEnvironment, harness.nodeEnvironment)
   } finally {
     await harness.cleanup()
   }

@@ -1,4 +1,4 @@
-﻿# DeepSeek Harness - one-click installer for custom agent presets (Windows PowerShell)
+# DeepSeek Harness - one-click installer for custom agent presets (Windows PowerShell)
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -99,13 +99,28 @@ if ($rx.IsMatch($raw)) {
 }
 
 if ($modified -or -not $raw.Contains($BeginMarker)) {
-    $content = $raw.TrimEnd("`r", "`n") + "`r`n" + $wiringText
-    if ($existedBefore) {
-        Copy-Item $Patch "$Patch.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+    # Keep a user's locked block last: it carries overrides such as the
+    # agent-preset-registry selectedDefault, so the managed block goes before it.
+    $lockedMatch = [regex]::Match($raw, "(?m)^# === .* \(locked\) BEGIN ===[ \t]*\r?$")
+    if ($lockedMatch.Success) {
+        $before = $raw.Substring(0, $lockedMatch.Index).TrimEnd("`r", "`n")
+        $after = $raw.Substring($lockedMatch.Index)
+        $content = $before + "`r`n`r`n" + $wiringText + $after
+        if ($existedBefore) {
+            Copy-Item $Patch "$Patch.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        }
+        [System.IO.File]::WriteAllText($Patch, $content, $utf8NoBom)
+        if ($modified) { Info "replaced old declaration block (backup made)" }
+        Info "managed block wired before the locked block -> $Patch"
+    } else {
+        $content = $raw.TrimEnd("`r", "`n") + "`r`n" + $wiringText
+        if ($existedBefore) {
+            Copy-Item $Patch "$Patch.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        }
+        [System.IO.File]::WriteAllText($Patch, $content, $utf8NoBom)
+        if ($modified) { Info "replaced old declaration block (backup made)" }
+        Info "managed block wired -> $Patch"
     }
-    [System.IO.File]::WriteAllText($Patch, $content, $utf8NoBom)
-    if ($modified) { Info "replaced old declaration block (backup made)" }
-    Info "managed block wired -> $Patch"
 } else {
     Info "managed block already present, skip"
 }

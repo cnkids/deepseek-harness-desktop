@@ -85,7 +85,10 @@ function configureControllers() {
     getRuntime: () => state.launcher?.runtime ?? null,
     stopHarness: () => state.launcher?.stop(),
     restartHarness: () => state.launcher?.start(),
-    onInstallationChanged: (installation) => state.launcher?.rememberInstallation(installation),
+    onInstallationChanged: (installation, nodeEnvironment) =>
+      state.launcher?.rememberInstallation(installation, nodeEnvironment),
+    // 运行中更新若目标版本抬高 Node 要求，按目标范围准备兼容的 Node.js。
+    resolveNodeForRange: (requiredRange) => state.launcher?.resolveNodeForRange(requiredRange),
   })
 
   state.desktopUpdate = createDesktopUpdateController({

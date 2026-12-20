@@ -2,6 +2,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { stat } from 'node:fs/promises'
 import { findCompatibleSystemNode } from './node-runtime.mjs'
+import { resolveNodeRequirement } from './node/node-requirement.mjs'
 import { readStartupCache } from './startup-cache.mjs'
 
 // 本地运行环境准备：本地端口、工作目录、启动缓存复核，以及 Node.js 安装进度
@@ -87,9 +88,11 @@ export async function readUsableStartupCache(startupCachePath, shouldUseStartupC
   if (!shouldUseStartupCache) return null
   const startupCache = await readStartupCache(startupCachePath)
   if (startupCache?.nodeEnvironment.source === 'managed') {
+    const requiredRange = resolveNodeRequirement(startupCache.dshInstallation?.nodeRange)
     const systemNode = await findCompatibleSystemNode({
       platform: process.platform,
       loginShell: false,
+      requiredRange,
     })
     if (systemNode) return null
   }

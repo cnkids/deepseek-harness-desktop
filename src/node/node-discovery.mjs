@@ -6,6 +6,7 @@ import {
   fileExists,
   isCompatibleNodeVersion,
 } from './node-artifacts.mjs'
+import { FALLBACK_NODE_RANGE } from './node-requirement.mjs'
 import { windowsSystemBinary } from '../system-binaries.mjs'
 
 async function windowsNodeCandidates() {
@@ -77,10 +78,14 @@ async function resolveNpxCli(nodePath, platform = process.platform) {
   return null
 }
 
-export async function inspectNodeInstallation(nodePath, platform = process.platform) {
+export async function inspectNodeInstallation(
+  nodePath,
+  platform = process.platform,
+  requiredRange = FALLBACK_NODE_RANGE,
+) {
   if (!nodePath || !(await fileExists(nodePath))) return null
   const version = await commandOutput(nodePath, ['--version'])
-  if (!isCompatibleNodeVersion(version)) return null
+  if (!isCompatibleNodeVersion(version, requiredRange)) return null
   const npxCliPath = await resolveNpxCli(nodePath, platform)
   if (!npxCliPath) return null
   return {
@@ -94,9 +99,10 @@ export async function inspectNodeInstallation(nodePath, platform = process.platf
 export async function findCompatibleSystemNode({
   platform = process.platform,
   loginShell = true,
+  requiredRange = FALLBACK_NODE_RANGE,
 } = {}) {
   for (const candidate of await findNodeCandidates(platform, { loginShell })) {
-    const installation = await inspectNodeInstallation(candidate, platform)
+    const installation = await inspectNodeInstallation(candidate, platform, requiredRange)
     if (installation) return installation
   }
   return null

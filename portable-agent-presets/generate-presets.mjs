@@ -20,6 +20,10 @@ const LEGACY_ALIASES = new Map([
 const LEGACY_ROW_IDS = new Map([
   ['workflow-worker-thread', 'workflow-ptc'],
 ]);
+// Rows that dsh dropped entirely: 0.2.1-rc.1 folded list_agents into the main
+// entry of dsh-tool-subagent-control and stopped exporting ./list-agents, so a
+// preset still mounting it fails to load in newer dsh releases.
+const LEGACY_ROW_DROPS = [/^\s*- id: tool-subagent-list-agents\s*\n\s*name: '@deepseek-ai\/dsh-tool-subagent-control\/list-agents'\s*\n/gm];
 
 const BEGIN_MARKER = '# === dsh portable agent presets: BEGIN (managed block) ===';
 const END_MARKER = '# === dsh portable agent presets: END (managed block) ===';
@@ -34,9 +38,10 @@ function loadPreset(name) {
     const m = line.match(/^([A-Za-z]+):\s*(.*)$/);
     if (m) preset[m[1]] = m[2];
   }
-  const body = readFileSync(join(SRC, name, 'agent.cordis.yml'), 'utf8');
+  const body0 = readFileSync(join(SRC, name, 'agent.cordis.yml'), 'utf8');
   // Defensive legacy rewrite (whole-line + row-id level).
-  let fixed = body;
+  let fixed = body0;
+  for (const drop of LEGACY_ROW_DROPS) fixed = fixed.replace(drop, '');
   for (const [from, to] of LEGACY_ALIASES) fixed = fixed.split(from).join(to);
   for (const [from, to] of LEGACY_ROW_IDS) fixed = fixed.replace(new RegExp(`^\\s*-\\s*id:\\s*${from}$`, 'gm'), `- id: ${to}`);
   return { name, preset, body: fixed };
@@ -47,6 +52,37 @@ if (entries.length === 0) {
   console.error('no preset directories under ' + SRC);
   process.exit(1);
 }
+
+// Host-level rows that used to live inside the managed block by hand: the model
+// routes and the preset registry. Keep them here, otherwise regenerating this
+// file drops both, and install.sh replaces the whole block with it — which makes
+// every agent disappear from the UI.
+const HOST_ROWS = [
+  '- id: llm-deepseek',
+  '  name: "@deepseek-ai/dsh-llm-deepseek-api-key"',
+  '  config:',
+  '    models:',
+  '      - id: deepseek-flash',
+  '        name: DeepSeek-V4.1-Flash-1017',
+  '        contextWindow: 1000000',
+  '        systemPromptUpdate: in-history',
+  '        toolUpdate: addition-only',
+  '        inputModalities:',
+  '          - text',
+  '          - image',
+  '      - id: deepseek-v4-pro',
+  '        name: DeepSeek-V4-Pro',
+  '        description: Stronger agentic coding, knowledge, and difficult reasoning; suited',
+  '          to complex or quality-critical tasks at higher cost.',
+  '        contextWindow: 1000000',
+  '        inputModalities:',
+  '          - text',
+  '- id: agent-preset-registry',
+  '  name: "@deepseek-ai/dsh-agent-preset-registry"',
+  '  config:',
+  '    default: standard',
+  '    selectedDefault: standard-zh',
+].join('\n');
 
 const lines = [];
 lines.push('# Wired from ./agent-presets/<name>/ by generate-presets.mjs — rerun to regerate.');
@@ -73,6 +109,7 @@ for (const e of entries) {
     lines.push(line.length ? '          ' + line : '');
   }
 }
+lines.push(...HOST_ROWS.split('\n'));
 lines.push(END_MARKER);
 lines.push('');
 writeFileSync(OUT, lines.join('\n'));
