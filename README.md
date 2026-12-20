@@ -294,7 +294,7 @@ CI 会在 macOS、Windows、Linux 三个平台各跑一遍 `npm test`，因此**
 维护者在干净且已同步的 `main` 分支运行：
 
 ```sh
-npm run release -- 0.3.2
+npm run release -- 0.3.3
 ```
 
 脚本会更新版本、运行测试、创建 release commit 和 `v0.3.1` tag，再推送到 GitHub。发布工作流随后在原生 runner 上构建各平台安装包、生成 SHA-256 摘要、写出自动更新清单 `latest.json` 并创建 GitHub Release。
@@ -304,6 +304,11 @@ npm run release -- 0.3.2
 完整配置与发布流程见[发布说明](docs/releasing.md)。
 
 ## 版本记录
+
+### 0.3.3
+
+- 修复 Windows 上的动态 Node 下载：官方 Windows 归档名是 `node-vX-win-x64.zip` / `win-arm64.zip`，动态选择路径此前拼成了 `win32-x64.zip`，导致 Windows 无法直接下载满足新要求的私有 Node。
+- 修复 `node-managed-install` 测试在 Windows 上的版本目录解析（按 `node-vX.Y.Z-` 前缀提取版本，不再假设平台名是 darwin/linux），补齐对应单测；测试总数 209 → 210。0.3.2 的 Windows CI 即因该测试失败而未生成 Release，因此以 0.3.3 重新发布。
 
 ### 0.3.2
 

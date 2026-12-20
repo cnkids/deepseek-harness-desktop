@@ -85,8 +85,10 @@ export function nodeArtifactFor(version, platform = process.platform, arch = pro
   if (!cleaned || !/^\d+\.\d+\.\d+$/.test(cleaned)) {
     throw new Error(`无效的 Node.js 版本：${version}`)
   }
+  // 官方发行文件名用 win-x64/win-arm64，而不是 Node process.platform 的 win32。
+  const platformName = platform === 'win32' ? 'win' : platform
   const archive = platform === 'win32' ? 'zip' : 'tar.gz'
-  return { file: `node-v${cleaned}-${platform}-${arch}.${archive}`, archive }
+  return { file: `node-v${cleaned}-${platformName}-${arch}.${archive}`, archive }
 }
 
 export function managedNpxCliRelativePath(platform = process.platform) {

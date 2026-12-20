@@ -108,3 +108,15 @@ test('reports a clear error when the index has no satisfying Node release', asyn
     /没有满足/,
   )
 })
+
+test('builds the official Windows archive name for dynamic releases', async () => {
+  const { nodeArtifactFor } = await import('../src/node-runtime.mjs')
+  assert.deepEqual(nodeArtifactFor('24.24.0', 'win32', 'x64'), {
+    file: 'node-v24.24.0-win-x64.zip',
+    archive: 'zip',
+  })
+  assert.deepEqual(nodeArtifactFor('24.24.0', 'darwin', 'arm64'), {
+    file: 'node-v24.24.0-darwin-arm64.tar.gz',
+    archive: 'tar.gz',
+  })
+})

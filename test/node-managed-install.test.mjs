@@ -50,7 +50,8 @@ test('reuses an installed managed runtime without downloading anything', skipOnW
 test('refuses a private-runtime archive that fails SHA-256 verification', async () => {
   const artifact = getNodeArtifact(process.platform, process.arch)
   const served = []
-  const versioned = `/v${artifact.file.replace(/^node-v/, '').replace(/-(darwin|linux|win32).*$/, '')}`
+  const version = /^node-v(\d+\.\d+\.\d+)-/.exec(artifact.file)?.[1]
+  const versioned = `/v${version}`
   const server = createServer((request, response) => {
     served.push(`${request.method} ${request.url}`)
     if (request.url === `${versioned}/${artifact.file}`) {
