@@ -17,6 +17,33 @@ export async function sha256File(filePath) {
   return hash.digest('hex')
 }
 
+// 并发尝试所有候选源：谁先成功就用谁，其余请求的结果忽略；全部失败才报错。
+// 用于国内网络：不必等官方源超时后再切换到国内镜像。
+export function firstSuccessful(candidates, attempt) {
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    return Promise.reject(new Error('没有可用的下载源。'))
+  }
+  return new Promise((resolve, reject) => {
+    let pending = candidates.length
+    let lastError = null
+    let settled = false
+    for (const candidate of candidates) {
+      Promise.resolve()
+        .then(() => attempt(candidate))
+        .then((value) => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        })
+        .catch((error) => {
+          lastError = error
+          pending -= 1
+          if (!settled && pending === 0) reject(lastError ?? new Error('所有下载源都不可用。'))
+        })
+    }
+  })
+}
+
 export async function downloadArchive(
   url,
   destination,
@@ -92,17 +119,17 @@ export async function resolveNodeDistMirror({
   probeTimeoutMs = NODE_MIRROR_PROBE_TIMEOUT_MS,
 } = {}) {
   const mirrors = getNodeDistMirrors(env, version)
-  for (const baseUrl of mirrors) {
-    try {
+  try {
+    return await firstSuccessful(mirrors, async (baseUrl) => {
       const response = await fetchImpl(`${baseUrl}/SHASUMS256.txt`, {
         method: 'HEAD',
         signal: AbortSignal.timeout(probeTimeoutMs),
       })
-      if (response.ok) return baseUrl
-    } catch {
-      // 该镜像不可达，继续探测下一个。
-    }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      return baseUrl
+    })
+  } catch {
+    // 全部不可达时仍返回首选源，让下载阶段给出更具体的报错。
+    return mirrors[0]
   }
-  // 全部不可达时仍返回首选源，让下载阶段给出更具体的报错。
-  return mirrors[0]
 }

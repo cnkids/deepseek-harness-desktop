@@ -120,3 +120,14 @@ test('builds the official Windows archive name for dynamic releases', async () =
     archive: 'tar.gz',
   })
 })
+
+test('reads the version index from the faster mirror while the official source is slow', async () => {
+  const fetchImpl = async (url) => {
+    if (url.startsWith('https://nodejs.org')) {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    }
+    return Response.json(INDEX)
+  }
+  const rows = await fetchNodeIndex({ fetchImpl, env: {} })
+  assert.equal(rows.some((row) => row.version === '24.24.0'), true)
+})

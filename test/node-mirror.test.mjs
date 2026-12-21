@@ -33,7 +33,7 @@ test('ignores an insecure custom mirror override', () => {
   assert.equal(local[0], `http://localhost:8080/node/v${MANAGED_NODE_VERSION}`)
 })
 
-test('probes SHASUMS256.txt with HEAD before downloading', async () => {
+test('probes every candidate SHASUMS256.txt with HEAD concurrently', async () => {
   const visited = []
   const fetchImpl = async (url, options) => {
     visited.push({ url, method: options?.method })
@@ -42,10 +42,23 @@ test('probes SHASUMS256.txt with HEAD before downloading', async () => {
 
   const baseUrl = await resolveNodeDistMirror({ fetchImpl, env: {} })
 
-  assert.equal(baseUrl, NODE_DIST_MIRRORS[0])
-  assert.deepEqual(visited, [
-    { url: `${NODE_DIST_MIRRORS[0]}/SHASUMS256.txt`, method: 'HEAD' },
-  ])
+  assert.equal(NODE_DIST_MIRRORS.includes(baseUrl), true)
+  assert.deepEqual(
+    visited.map((entry) => entry.url).sort(),
+    NODE_DIST_MIRRORS.map((mirror) => `${mirror}/SHASUMS256.txt`).sort(),
+  )
+  assert.equal(visited.every((entry) => entry.method === 'HEAD'), true)
+})
+
+test('uses the faster mirror instead of waiting for a slow official source', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('nodejs.org')) {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    }
+    return new Response(null, { status: 200 })
+  }
+
+  assert.equal(await resolveNodeDistMirror({ fetchImpl, env: {} }), NODE_DIST_MIRRORS[1])
 })
 
 test('falls back to the domestic mirror when the official source throws', async () => {
@@ -78,7 +91,7 @@ test('tries a custom mirror before the built-in ones', async () => {
   })
 
   assert.equal(baseUrl, `https://mirror.example.com/v${MANAGED_NODE_VERSION}`)
-  assert.equal(visited.length, 1)
+  assert.equal(visited.some((url) => url.startsWith('https://mirror.example.com')), true)
 })
 
 test('keeps the preferred source when every mirror fails', async () => {

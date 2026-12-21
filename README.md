@@ -86,7 +86,7 @@ xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness Desktop.app"
 | 私有 Node.js 下载 | `nodejs.org/dist` | `cdn.npmmirror.com/binaries/node` |
 | `@deepseek-ai/dsh` 查询与安装 | `registry.npmjs.org` | `registry.npmmirror.com` |
 
-探测只用几 KB 的 `SHASUMS256.txt` 做一次 HEAD 请求（5 秒超时），因此无法访问境外地址的机器会很快切换，而不是等到下载超时。镜像内容与官方一致：基线版本（24.24.0）用写死的 SHA-256 校验，动态挑选的版本用对应 `SHASUMS256.txt` 里的 SHA-256 校验；启动页会显示实际使用的下载来源。
+官方源与国内镜像会**并发尝试**，谁先成功就用谁，不再等官方源超时才切换：镜像探测对 `SHASUMS256.txt` 发 HEAD 请求（5 秒超时），动态选版的 `index.json` 与 `SHASUMS256.txt` 各 10 秒超时，归档下载沿用并发选中的源。因此国内网络下不会在不可达的官方源上白等。镜像内容与官方一致：基线版本（24.24.0）用写死的 SHA-256 校验，动态挑选的版本用对应 `SHASUMS256.txt` 里的 SHA-256 校验；启动页会显示实际使用的下载来源。
 
 如需指向企业内网或代理，可用环境变量指定（会排在官方源之前优先尝试）：
 
@@ -294,7 +294,7 @@ CI 会在 macOS、Windows、Linux 三个平台各跑一遍 `npm test`，因此**
 维护者在干净且已同步的 `main` 分支运行：
 
 ```sh
-npm run release -- 0.3.3
+npm run release -- 0.3.4
 ```
 
 脚本会更新版本、运行测试、创建 release commit 和 `v0.3.1` tag，再推送到 GitHub。发布工作流随后在原生 runner 上构建各平台安装包、生成 SHA-256 摘要、写出自动更新清单 `latest.json` 并创建 GitHub Release。
@@ -304,6 +304,11 @@ npm run release -- 0.3.3
 完整配置与发布流程见[发布说明](docs/releasing.md)。
 
 ## 版本记录
+
+### 0.3.4
+
+- 私有 Node 下载的镜像探测改为**并发竞争**：官方源、`DSH_DESKTOP_NODE_MIRROR` 与国内镜像（npmmirror）同时发起 `SHASUMS256.txt` 探测，动态选版时的 `index.json`、`SHASUMS256.txt` 获取也并发竞争，谁先成功就用谁，不再等官方源超时（探测 5 秒 / 索引与校验文件各 10 秒）后再回退镜像；只有全部失败才报错或回退首选源。国内网络首次下载私有 Node 不再白等。
+- 新增“官方源较慢时改用更快镜像”的测试（镜像探测与版本索引获取各一条）；测试总数 210 → 212。SonarQube 新增问题 0，质量门通过。
 
 ### 0.3.3
 

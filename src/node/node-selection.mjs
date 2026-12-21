@@ -1,7 +1,7 @@
 import semver from 'semver'
 import { FALLBACK_NODE_RANGE, normalizeNodeRange } from './node-requirement.mjs'
 import { nodeArtifactFor } from './node-artifacts.mjs'
-import { getNodeDistMirrors, getNodeDistRootMirrors } from './node-download.mjs'
+import { firstSuccessful, getNodeDistMirrors, getNodeDistRootMirrors } from './node-download.mjs'
 
 // 当固定的基线私有 Node 不满足 DSH 声明的 engines.node 时，按官方发布索引动态
 // 挑选一个满足范围的版本：优先最新 LTS，没有 LTS 时取满足范围的最高正式版。
@@ -59,17 +59,15 @@ export async function fetchNodeIndex({
   fetchImpl = globalThis.fetch,
   env = process.env,
 } = {}) {
-  let lastError = null
-  for (const root of getNodeDistRootMirrors(env)) {
-    try {
+  try {
+    return await firstSuccessful(getNodeDistRootMirrors(env), async (root) => {
       const text = await fetchText(`${root}/index.json`, fetchImpl, NODE_INDEX_TIMEOUT_MS)
       return parseNodeIndex(JSON.parse(text))
-    } catch (error) {
-      lastError = error
-    }
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error ?? '未知错误')
+    throw new Error(`无法获取 Node.js 版本索引：${reason}`)
   }
-  const reason = lastError instanceof Error ? lastError.message : String(lastError ?? '未知错误')
-  throw new Error(`无法获取 Node.js 版本索引：${reason}`)
 }
 
 export async function fetchNodeArchiveSha256({
@@ -78,20 +76,18 @@ export async function fetchNodeArchiveSha256({
   version,
   file,
 }) {
-  let lastError = null
-  for (const baseUrl of getNodeDistMirrors(env, version)) {
-    try {
+  try {
+    return await firstSuccessful(getNodeDistMirrors(env, version), async (baseUrl) => {
       const text = await fetchText(`${baseUrl}/SHASUMS256.txt`, fetchImpl, NODE_SHASUMS_TIMEOUT_MS)
       const sums = parseSha256Sums(text)
       const sha256 = sums.get(file) ?? sums.get(`./${file}`)
-      if (sha256) return { baseUrl, sha256 }
-      lastError = new Error(`SHASUMS256.txt 缺少 ${file}`)
-    } catch (error) {
-      lastError = error
-    }
+      if (!sha256) throw new Error(`SHASUMS256.txt 缺少 ${file}`)
+      return { baseUrl, sha256 }
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error ?? '未知错误')
+    throw new Error(`无法获取 ${file} 的 SHA-256 校验值：${reason}`)
   }
-  const reason = lastError instanceof Error ? lastError.message : String(lastError ?? '未知错误')
-  throw new Error(`无法获取 ${file} 的 SHA-256 校验值：${reason}`)
 }
 
 export async function resolveDynamicNodeArtifact({
