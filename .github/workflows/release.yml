@@ -70,15 +70,19 @@ jobs:
           - runner: macos-15-intel
             name: macOS Apple Silicon
             args: --mac --arm64
+            artifact: macOS-arm64
           - runner: macos-15-intel
             name: macOS Intel
             args: --mac --x64
+            artifact: macOS-x64
           - runner: windows-2025
             name: Windows x64
             args: --win --x64
+            artifact: Windows-x64
           - runner: ubuntu-24.04
             name: Linux x64
             args: --linux --x64
+            artifact: Linux-x64
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -107,7 +111,10 @@ jobs:
           }
       - uses: actions/upload-artifact@v7
         with:
-          name: release-${{ runner.os }}-${{ runner.arch }}
+          # 按目标架构命名：macOS arm64 是在 Intel runner 上交叉构建的，若沿用
+          # runner.arch，两个 macOS 任务的产物会同名 release-macOS-X64，发布时只
+          # 会解出其中一个，Intel 包和 manifest 条目会缺失。
+          name: release-${{ matrix.artifact }}
           path: |
             dist/*.dmg
             dist/*.zip
