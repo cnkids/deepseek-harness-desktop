@@ -63,7 +63,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          # GitHub 的 macOS arm64 hosted runner 存在容量瓶颈：排队约 15 分钟拿不到
+          # runner 就会被取消，整个发布随之失败。本应用的运行时依赖没有需要按架构
+          # 编译的原生模块，electron-builder 在 Intel runner 上交叉打包 arm64
+          # Electron 即可，Intel runner 的队列可用性好得多。
+          - runner: macos-15-intel
             name: macOS Apple Silicon
             args: --mac --arm64
           - runner: macos-15-intel
