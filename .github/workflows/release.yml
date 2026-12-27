@@ -98,7 +98,13 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Build native packages
-        run: npm run dist -- ${{ matrix.args }} --publish never
+        run: |
+          # macOS DMG 打包偶尔在 hdiutil eject 阶段报 "Resource busy"（dmgbuild 已知
+          # 抖动）；整步重试一次即可，第一次成功则不会走到第二次。
+          npm run dist -- ${{ matrix.args }} --publish never || {
+            sleep 15
+            npm run dist -- ${{ matrix.args }} --publish never
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ runner.os }}-${{ runner.arch }}
