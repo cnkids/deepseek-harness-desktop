@@ -3,6 +3,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import semver from 'semver'
+import { describeError } from './redaction.mjs'
 import { windowsSystemBinary } from './system-binaries.mjs'
 import { isCompatibleNodeVersion } from './node/node-artifacts.mjs'
 import { normalizeNodeRange } from './node/node-requirement.mjs'
@@ -256,6 +257,61 @@ export function isDshUpdateRequired(installedVersion, latestVersion) {
   return Boolean(installed && latest && semver.lt(installed, latest))
 }
 
+// 冷缓存下全局安装 663 个包，在 Windows 官方源实测约 4 分钟；原先 5 分钟的总
+// 时限在网络稍慢或安全软件扫描时会把正常安装杀掉，且 Node 的超时错误只剩一句
+// "Command failed"。这里给足 20 分钟兜底，并由 describeInstallFailure 明确提示。
+export const DSH_INSTALL_TIMEOUT_MS = 20 * 60_000
+
+const NPM_ERROR_PREFIX = 'npm error '
+const MAX_ERROR_LINES = 12
+const MAX_ERROR_CHARS = 1500
+
+function timeoutLabel(timeoutMs) {
+  if (timeoutMs >= 60_000) return `${Math.round(timeoutMs / 60_000)} 分钟`
+  return `${Math.ceil(timeoutMs / 1000)} 秒`
+}
+
+function npmFailureDetail(error) {
+  if (typeof error?.stderr !== 'string') return ''
+  const lines = error.stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const errorLines = lines.filter((line) => line.startsWith(NPM_ERROR_PREFIX))
+  const picked = (errorLines.length > 0 ? errorLines : lines.slice(-MAX_ERROR_LINES)).slice(
+    0,
+    MAX_ERROR_LINES,
+  )
+  const detail = picked.join('\n')
+  return detail.length > MAX_ERROR_CHARS ? `${detail.slice(0, MAX_ERROR_CHARS)}…` : detail
+}
+
+function failureCodeSuffix(code) {
+  if (typeof code === 'number') return `（退出码 ${code}）`
+  if (typeof code === 'string' && code) return `（${code}）`
+  return ''
+}
+
+// 把 execFile 的 "Command failed: …" 换成可执行的提示：超时单独说清是超时；
+// 其余失败只保留 npm 的 npm error 行（没有时取 stderr 末尾），让真正的失败码
+// （EPERM、ETIMEDOUT、EBADENGINE…）露出来，不再被前面的 npm warn deprecated
+// 淹没。展示前先统一脱敏，避免把源地址里的凭据带进界面。
+export function describeInstallFailure(error, timeoutMs = DSH_INSTALL_TIMEOUT_MS) {
+  // execFile 超时被杀时 killed=true、signal=SIGTERM、code=null（不同 Node 版本
+  // 也可能是 undefined）；maxBuffer 等错误带字符串 code，不能被当成超时。
+  if (error?.killed === true && (error?.code === null || error?.code === undefined)) {
+    return new Error(
+      `npm 安装超时：超过 ${timeoutLabel(timeoutMs)} 仍未完成。可能是网络较慢或被安全软件拦截，请检查网络后重试（已下载的包会保留在 npm 缓存里，重试通常更快）。`,
+    )
+  }
+  const suffix = failureCodeSuffix(error?.code)
+  const detail = npmFailureDetail(error)
+  if (detail) return new Error(`npm 安装失败${suffix}：\n${describeError({ message: detail })}`)
+  const reason = error instanceof Error || typeof error?.message === 'string'
+  const reasonText = reason ? `：${describeError(error)}` : ''
+  return new Error(`npm 安装失败${suffix}${reasonText}`)
+}
+
 export async function updateGlobalDsh({
   nodeEnvironment,
   version,
@@ -263,6 +319,7 @@ export async function updateGlobalDsh({
   env = process.env,
   registry = null,
   requiredRange = null,
+  timeoutMs = DSH_INSTALL_TIMEOUT_MS,
 }) {
   // 版本号来自软件源，是唯一会进入 npm 安装参数的外部数据：这里再做一次
   // 纵深防御，只放行合法 semver（或字面量 latest）。
@@ -276,6 +333,9 @@ export async function updateGlobalDsh({
     )
   }
 
+  // 不传 --allow-scripts 或 --dangerously-allow-all-scripts：npm 11.21 中未列入
+  // allowScripts 的依赖脚本只是告警、仍会照常执行，只有用户显式拒绝（false）
+  // 的包才跳过；带上这两个开关会覆盖用户 .npmrc 里的策略，反而破坏其安全配置。
   const args = [
     npmCliPath(nodeEnvironment),
     'install',
@@ -286,12 +346,16 @@ export async function updateGlobalDsh({
   // 参数，也与 buildHarnessEnvironment 注入 npm 配置的方式保持一致。
   const installEnvironment = registry ? { ...env, npm_config_registry: registry } : env
 
-  await execFileAsync(nodeEnvironment.nodePath, args, {
-    env: installEnvironment,
-    encoding: 'utf8',
-    timeout: 5 * 60_000,
-    windowsHide: true,
-    maxBuffer: 8 * 1024 * 1024,
-  })
+  try {
+    await execFileAsync(nodeEnvironment.nodePath, args, {
+      env: installEnvironment,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+  } catch (error) {
+    throw describeInstallFailure(error, timeoutMs)
+  }
   return findGlobalInstallation(nodeEnvironment, platform, installEnvironment)
 }

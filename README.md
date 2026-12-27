@@ -72,10 +72,10 @@ xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness Desktop.app"
 1. 打开 DeepSeek Harness Desktop。
 2. 首次启动时，应用检查本机是否存在兼容的 Node.js 与全局安装的 `dsh`。是否兼容以 `@deepseek-ai/dsh` 版本自己声明的 `engines.node` 为准（从 npm 清单或已安装的 `package.json` 读取）；拿不到声明时才用兜底范围。
 3. 如果没有满足要求的 Node.js，应用按该范围准备一份仅供自身使用的私有 Node.js runtime：默认基线为 24.24.0；若目标 DSH 要求更高，则从 Node.js 官方版本索引动态挑选满足范围的最新 LTS，并用该版本的 `SHASUMS256.txt` 校验归档。
-4. 使用系统 Node.js 时，应用在用户的 npm 全局环境安装或更新 `@deepseek-ai/dsh`；安装前会再校验目标版本的 `engines.node`，不满足时先换到兼容的 Node.js 再装。
+4. 使用系统 Node.js 时，应用在用户的 npm 全局环境安装或更新 `@deepseek-ai/dsh`；安装前会再校验目标版本的 `engines.node`，不满足时先换到兼容的 Node.js 再装。应用不向 npm 传 `allowScripts` 相关开关，用户自己在 `.npmrc` / `package.json` 里配置的脚本放行或拒绝策略保持生效。
 5. 健康检查通过后，桌面窗口自动进入 Harness，并保存已验证的启动环境快照。
 
-首次启动需要联网访问 Node.js、npm 与 DeepSeek Harness 相关服务，耗时取决于网络状况。后续启动直接复用上次已验证的 Node.js 与 Harness 路径，仅在缓存失效时重新检测环境；Harness 更新检查结果会短期缓存，避免频繁联网阻塞启动。启动失败时可以在启动页直接重试。
+首次启动需要联网访问 Node.js、npm 与 DeepSeek Harness 相关服务，耗时取决于网络状况。冷缓存下用官方源全局安装 663 个包可能需要数分钟（Windows 实测约 4 分钟），应用给每次安装留了 20 分钟上限，而不是几分钟就放弃；超时会明确提示“npm 安装超时”并建议检查网络，其他失败会直接展示 `npm error` 行（例如 `EPERM`、`ETIMEDOUT`），不再被前面的弃用警告淹没。后续启动直接复用上次已验证的 Node.js 与 Harness 路径，仅在缓存失效时重新检测环境；Harness 更新检查结果会短期缓存，避免频繁联网阻塞启动。启动失败时可以在启动页直接重试。
 
 ### 国内网络环境
 
@@ -304,6 +304,12 @@ npm run release -- 0.3.4
 完整配置与发布流程见[发布说明](docs/releasing.md)。
 
 ## 版本记录
+
+### 0.3.5
+
+- 修复首次启动/更新 Harness 时全局安装被 5 分钟总时限杀掉的问题：npm 安装上限放宽到 20 分钟（冷缓存、官方源实测约 4 分钟），并把“npm 安装超时”与普通 npm 失败分开提示；其他失败只展示 `npm error` 行（没有时取 stderr 末尾），不再只甩出 `Command failed` 和 `npm warn deprecated node-domexception`。
+- 明确不覆盖 npm 11 的 `allowScripts` 策略：未列入 `allowScripts` 的依赖脚本在 npm 11.21 中只是警告、默认照常执行（实测 postinstall 正常运行），只有用户显式拒绝（`false`）的包才会跳过，因此应用不应传 `--allow-scripts` 或 `--dangerously-allow-all-scripts`；这两种开关会覆盖用户 `.npmrc` 里的放行/拒绝配置。
+- 失败摘要额外区分 `maxBuffer` 等带字符串错误码的失败与超时（不同 Node 版本超时错误的 `code` 可能是 `null` 或 `undefined`）；新增失败摘要（含源凭据脱敏）、超时提示与“不覆盖 allowScripts 策略”的测试；测试总数 212 → 217。
 
 ### 0.3.4
 

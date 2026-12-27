@@ -3,7 +3,13 @@ import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { findUserDshInstallation, inspectDshPackage, updateGlobalDsh } from '../src/dsh-runtime.mjs'
+import {
+  DSH_INSTALL_TIMEOUT_MS,
+  describeInstallFailure,
+  findUserDshInstallation,
+  inspectDshPackage,
+  updateGlobalDsh,
+} from '../src/dsh-runtime.mjs'
 
 // 这些用例通过一个假的 node 可执行文件驱动 npm 全局查询路径，因此在
 // Windows 上跳过（假 node 是 POSIX shell 脚本）。
@@ -40,7 +46,16 @@ async function createFakeRuntime({ withGlobalInstall = true } = {}) {
       '  *--version*) echo "v24.0.0" ;;',
       '  *"root --global"*) echo "$FAKE_NPM_ROOT" ;;',
       '  *"prefix --global"*) echo "$FAKE_NPM_PREFIX" ;;',
-      '  *) exit 0 ;;',
+      '  *)',
+      '    if [ -n "$FAKE_INSTALL_FAIL" ]; then',
+      '      echo "npm warn deprecated node-domexception@1.0.0: Use your platform\'s native DOMException instead" >&2',
+      '      echo "npm error code EPERM" >&2',
+      '      echo "npm error syscall rename" >&2',
+      '      exit 1',
+      '    fi',
+      '    if [ -n "$FAKE_INSTALL_DELAY" ]; then sleep "$FAKE_INSTALL_DELAY"; fi',
+      '    exit 0',
+      '    ;;',
       'esac',
       '',
     ].join('\n'),
@@ -128,6 +143,107 @@ test('passes the resolved registry to npm through the environment', skipOnWindow
 
   const log = await readFile(runtime.logPath, 'utf8')
   assert.match(log, /registry=https:\/\/registry\.npmmirror\.com/)
+})
+
+test('gives a cold npm install far more than the former five-minute ceiling', () => {
+  assert.ok(DSH_INSTALL_TIMEOUT_MS >= 15 * 60_000, '冷缓存实测约 4 分钟，总时限必须留足余量')
+})
+
+// npm 11.21 的 allowScripts 策略里，未列入白名单的依赖脚本只是告警、默认照常
+// 执行，只有用户显式拒绝（false）才跳过。应用不能传 --allow-scripts 或
+// --dangerously-allow-all-scripts，否则会覆盖用户 .npmrc 里的策略（含显式拒绝）。
+test('leaves the npm allowScripts policy to npm and the user configuration', skipOnWindows, async () => {
+  const runtime = await createFakeRuntime()
+
+  await updateGlobalDsh({
+    nodeEnvironment: runtime.nodeEnvironment,
+    version: '1.2.3',
+    platform: 'linux',
+    env: runtime.env,
+  })
+
+  const log = await readFile(runtime.logPath, 'utf8')
+  const installLine = log.split('\n').find((line) => line.includes(' install '))
+  assert.ok(installLine, 'npm install 应被调用')
+  assert.match(installLine, /install --global @deepseek-ai\/dsh@1\.2\.3/)
+  assert.equal(installLine.includes('--allow-scripts'), false)
+  assert.equal(installLine.includes('--dangerously-allow-all-scripts'), false)
+})
+
+test('shows the npm error lines instead of burying them under deprecation warnings', skipOnWindows, async () => {
+  const runtime = await createFakeRuntime()
+
+  const error = await updateGlobalDsh({
+    nodeEnvironment: runtime.nodeEnvironment,
+    version: '1.2.3',
+    platform: 'linux',
+    env: { ...runtime.env, FAKE_INSTALL_FAIL: '1' },
+  }).catch((reason) => reason)
+
+  assert.match(error.message, /npm 安装失败（退出码 1）/)
+  assert.match(error.message, /npm error code EPERM\nnpm error syscall rename/)
+  assert.equal(error.message.includes('deprecated'), false, '弃用警告不该淹没真正的失败原因')
+  assert.equal(error.message.includes('Command failed'), false, '不再把整条命令行甩给用户')
+})
+
+test('reports a killed install as a timeout with actionable wording', skipOnWindows, async () => {
+  const runtime = await createFakeRuntime()
+
+  await assert.rejects(
+    updateGlobalDsh({
+      nodeEnvironment: runtime.nodeEnvironment,
+      version: '1.2.3',
+      platform: 'linux',
+      env: { ...runtime.env, FAKE_INSTALL_DELAY: '10' },
+      timeoutMs: 150,
+    }),
+    (error) => {
+      assert.match(error.message, /npm 安装超时/)
+      assert.equal(error.message.includes('Command failed'), false)
+      return true
+    },
+  )
+})
+
+test('summarizes npm failures, distinguishes timeouts, and redacts registry credentials', () => {
+  const timeout = describeInstallFailure({ killed: true, code: null }, DSH_INSTALL_TIMEOUT_MS)
+  assert.match(timeout.message, /npm 安装超时：超过 20 分钟/)
+  assert.match(timeout.message, /检查网络后重试/)
+  assert.match(timeout.message, /重试通常更快/)
+
+  // 有些 Node 版本超时时 code 是 undefined 而不是 null；带字符串 code 的错误
+  // （例如 maxBuffer 超限）不能被误报成超时。
+  assert.match(
+    describeInstallFailure({ killed: true, code: undefined, signal: 'SIGTERM' }).message,
+    /npm 安装超时/,
+  )
+  const maxBuffer = describeInstallFailure({
+    killed: true,
+    code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    stderr: '',
+  })
+  assert.equal(maxBuffer.message, 'npm 安装失败（ERR_CHILD_PROCESS_STDIO_MAXBUFFER）')
+  assert.equal(maxBuffer.message.includes('超时'), false)
+
+  const failed = describeInstallFailure({
+    code: 1,
+    killed: false,
+    stderr: [
+      "npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead",
+      'npm error code EPERM',
+      'npm error syscall rename',
+      'npm error path https://alice:s3cret@registry.example/internal',
+    ].join('\n'),
+  })
+  assert.match(failed.message, /^npm 安装失败（退出码 1）：\n/)
+  assert.match(failed.message, /npm error code EPERM\nnpm error syscall rename/)
+  assert.equal(failed.message.includes('deprecated'), false)
+  assert.equal(failed.message.includes('s3cret'), false, '源地址里的凭据必须脱敏')
+  assert.match(failed.message, /https:\/\/registry\.example\/internal/)
+
+  // 没有任何 npm error 行时退回 stderr 末尾，仍要让人看到点什么。
+  const fallback = describeInstallFailure({ code: 2, killed: false, stderr: 'something odd\n' })
+  assert.equal(fallback.message, 'npm 安装失败（退出码 2）：\nsomething odd')
 })
 
 // 安全守卫：版本号来自软件源，必须在拼进 npm 安装参数之前再次校验，非法值直接拒绝。
